@@ -33,6 +33,20 @@ final class ModuleStatus {
     final boolean systemDnsApplied;
     /** Android Private DNS mode: off, opportunistic, hostname, or null when unreported. */
     final String privateDns;
+    /** systemDns.target: IPv4 resolver the redirect uses, or null. */
+    final String systemDnsTarget;
+    final boolean systemDnsPrivateResolver;
+    /** systemDns.vpn: active non-Tailscale VPN interface, or null. */
+    final String systemDnsVpn;
+    /** Present only on modules that support {@code set-advanced}. */
+    final boolean hasAdvanced;
+    /** all, personal or work. */
+    final String dnsScope;
+    /** skip or redirect. */
+    final String dnsVpn;
+    /** allow or refuse. */
+    final String taildropMobile;
+    final boolean workProfile;
     final String taildropDirectory;
     final boolean taildropReceiverRunning;
     final String moduleVersion;
@@ -83,6 +97,15 @@ final class ModuleStatus {
         systemDnsEnabled = systemDns != null && systemDns.optBoolean("enabled");
         systemDnsApplied = systemDns != null && systemDns.optBoolean("applied");
         privateDns = text(systemDns, "privateDns");
+        systemDnsTarget = text(systemDns, "target");
+        systemDnsPrivateResolver = systemDns != null && systemDns.optBoolean("privateResolver");
+        systemDnsVpn = text(systemDns, "vpn");
+        JSONObject advanced = state.optJSONObject("advanced");
+        hasAdvanced = advanced != null;
+        dnsScope = oneOf(text(advanced, "dnsScope"), "all", "all", "personal", "work");
+        dnsVpn = oneOf(text(advanced, "dnsVpn"), "skip", "skip", "redirect");
+        taildropMobile = oneOf(text(advanced, "taildropMobile"), "allow", "allow", "refuse");
+        workProfile = advanced != null && advanced.optBoolean("workProfile");
         JSONObject taildrop = state.getJSONObject("taildrop");
         taildropDirectory = taildrop.getString("directory");
         taildropReceiverRunning = "running".equals(taildrop.optString("receiver"));
@@ -121,6 +144,12 @@ final class ModuleStatus {
     /** Sign-in, DNS and folder changes need the owned daemon and a settled identity. */
     boolean daemonControlsBlocked() {
         return !enabled || !daemonRunning || migrationRequired || awaitingEnable;
+    }
+
+    /** {@code value} when it is one of {@code allowed}, otherwise {@code fallback}. */
+    private static String oneOf(String value, String fallback, String... allowed) {
+        for (String option : allowed) if (option.equals(value)) return option;
+        return fallback;
     }
 
     /** Non-empty string value, or null for absent, JSON null, non-string or empty values. */

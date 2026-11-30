@@ -48,6 +48,21 @@ class TransferProgressTests(unittest.TestCase):
             )
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
+    def test_incoming_stream_parser_tracks_snapshots_rates_and_finish(self):
+        with tempfile.TemporaryDirectory(prefix='tm-incoming-') as directory:
+            compiled = subprocess.run(
+                [jdk_tool('javac'), '--release', '8', '-d', directory,
+                 str(ROOT / 'android/src/com/askingmeric/tailmate/IncomingTransfers.java'),
+                 str(ROOT / 'tests/runtime/IncomingTransfersTest.java')],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, compiled.returncode, compiled.stdout + compiled.stderr)
+            result = subprocess.run(
+                [jdk_tool('java'), '-cp', directory, 'com.askingmeric.tailmate.IncomingTransfersTest'],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

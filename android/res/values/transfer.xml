@@ -7,4 +7,20 @@
     <string name="transfer_known_size">%1$s / %2$s · %3$s</string>
     <string name="transfer_unknown_size">%1$s · %2$s · Size unknown</string>
     <string name="transfer_finalizing">Finalizing… · %1$s</string>
+    <string name="incoming_channel">Incoming files</string>
+    <string name="incoming_title">Receiving %1$s</string>
+    <string name="incoming_title_unnamed">Receiving a file</string>
+    <string name="incoming_title_many">Receiving %1$d files</string>
+    <string name="incoming_waiting">Waiting for progress…</string>
+    <string name="incoming_cancelling">Cancelling…</string>
+    <string name="incoming_known_size">%1$s / %2$s · %3$d%% · %4$s</string>
+    <string name="incoming_file_known">%1$s · %2$s / %3$s · %4$d%%</string>
+    <string name="incoming_file_unknown">%1$s · %2$s</string>
+    <string name="incoming_file_done">%1$s · %2$s · Done</string>
+    <string name="incoming_history_cancelled">Incoming, cancelled</string>
+    <string name="incoming_cancel_too_late">Nothing to cancel</string>
+    <string name="incoming_cancel_too_late_detail">The transfer had already finished or stopped.</string>
+    <string name="refused">Incoming file cancelled</string>
+    <string name="refused_note">Cancelled because the device is on mobile data. Change this in Module settings → Advanced.</string>
+    <string name="refused_history">Refused on mobile data</string>
 </resources>

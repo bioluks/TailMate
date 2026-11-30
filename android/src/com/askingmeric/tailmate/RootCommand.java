@@ -39,9 +39,9 @@ final class RootCommand {
 
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
             "status-json", "enable", "disable", "restart", "logs", "diagnostics", "web-restart",
-            "taildrop-targets", "taildrop-save-dir", "login-server",
+            "taildrop-targets", "taildrop-save-dir", "taildrop-cancel", "login-server",
             "enable-dns", "disable-dns", "enable-system-dns", "disable-system-dns", "private-dns-off",
-            "migration-status", "migrate-legacy", "apply-staged",
+            "set-advanced", "migration-status", "migrate-legacy", "apply-staged",
             "engine-status", "engine-check", "engine-prepare", "engine-apply"));
 
     private static long timeoutSeconds(String action) {
@@ -101,6 +101,13 @@ final class RootCommand {
                 + "i=1; while [ $i -lt 20 ]; do s=${s#* }; i=$((i+1)); done; "
                 + "echo TM_PID=$$:${s%% *}; exec sh " + CONTROL + " taildrop-send";
         return rootProcess(handshake).redirectErrorStream(true).start();
+    }
+
+    /** Streams {@code taildrop-incoming} snapshot lines; the caller reads them and destroys the process. */
+    static Process incoming() throws IOException {
+        Process process = rootProcess("exec sh " + CONTROL + " taildrop-incoming").redirectErrorStream(true).start();
+        process.getOutputStream().close();
+        return process;
     }
 
     static void cancel(String identity) {

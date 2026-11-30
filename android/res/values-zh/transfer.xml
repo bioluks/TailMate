@@ -7,4 +7,20 @@
     <string name="transfer_known_size">%1$s / %2$s · %3$s</string>
     <string name="transfer_unknown_size">%1$s · %2$s · 大小未知</string>
     <string name="transfer_finalizing">正在完成传输… · %1$s</string>
+    <string name="incoming_channel">正在接收文件</string>
+    <string name="incoming_title">正在接收 %1$s</string>
+    <string name="incoming_title_unnamed">正在接收文件</string>
+    <string name="incoming_title_many">正在接收 %1$d 个文件</string>
+    <string name="incoming_waiting">等待进度…</string>
+    <string name="incoming_cancelling">正在取消…</string>
+    <string name="incoming_known_size">%1$s / %2$s · %3$d%% · %4$s</string>
+    <string name="incoming_file_known">%1$s · %2$s / %3$s · %4$d%%</string>
+    <string name="incoming_file_unknown">%1$s · %2$s</string>
+    <string name="incoming_file_done">%1$s · %2$s · 已完成</string>
+    <string name="incoming_history_cancelled">接收已取消</string>
+    <string name="incoming_cancel_too_late">没有可取消的传输</string>
+    <string name="incoming_cancel_too_late_detail">传输已完成或已停止。</string>
+    <string name="refused">已取消接收文件</string>
+    <string name="refused_note">设备正在使用移动数据，因此已取消。可在 模块设置 → 高级 中更改。</string>
+    <string name="refused_history">使用移动数据时已拒绝</string>
 </resources>

@@ -35,6 +35,7 @@
             </intent-filter>
         </activity>
         <service android:name=".SendService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".IncomingService" android:exported="false" android:foregroundServiceType="dataSync" />
         <receiver android:name=".ReceiveReceiver" android:exported="true" android:permission="android.permission.DUMP" />
     </application>
 </manifest>

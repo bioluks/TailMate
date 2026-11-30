@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -13,6 +14,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -51,6 +54,16 @@ public final class ModuleSettingsActivity extends Activity {
     private Button privateDnsOff;
     private TextView dnsBlocked;
     private LinearLayout systemDnsCard;
+    private TextView systemDnsTarget;
+    private TextView systemDnsVpn;
+    private LinearLayout advancedCard;
+    private RadioButton scopeAll;
+    private RadioButton scopePersonal;
+    private RadioButton scopeWork;
+    private TextView scopeNoWork;
+    private Switch dnsVpn;
+    private TextView dnsVpnHelp;
+    private Switch taildropMobile;
     private TextView runtimeFacts;
     private TextView stagedNote;
     private Button applyStaged;
@@ -101,6 +114,7 @@ public final class ModuleSettingsActivity extends Activity {
         addDns();
         addUpdates();
         addMaintenance();
+        addAdvanced();
         refresh();
     }
 
@@ -168,6 +182,13 @@ public final class ModuleSettingsActivity extends Activity {
     }
 
     private Switch toggle(LinearLayout parent, int text, int summary) {
+        Switch view = toggle(parent, text);
+        describe(view, body(parent, ""), getString(summary));
+        return view;
+    }
+
+    /** Switch without its summary; pair it with {@link #describe} so the summary can change later. */
+    private Switch toggle(LinearLayout parent, int text) {
         Switch view = new Switch(this);
         view.setText(text);
         view.setTextSize(16);
@@ -175,9 +196,25 @@ public final class ModuleSettingsActivity extends Activity {
         view.setSingleLine(false);
         view.setSwitchPadding(dp(16));
         view.setMinimumHeight(dp(48));
-        view.setContentDescription(getString(text) + ". " + getString(summary));
         parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
-        body(parent, getString(summary)).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        controls.add(view);
+        return view;
+    }
+
+    private static void describe(Switch view, TextView summary, String value) {
+        summary.setText(value);
+        summary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        view.setContentDescription(view.getText() + ". " + value);
+    }
+
+    private RadioButton option(RadioGroup group, int text) {
+        RadioButton view = new RadioButton(this);
+        view.setId(View.generateViewId());
+        view.setText(text);
+        view.setTextSize(16);
+        view.setTextColor(getColor(R.color.on_surface));
+        view.setMinimumHeight(dp(48));
+        group.addView(view, new RadioGroup.LayoutParams(-1, -2));
         controls.add(view);
         return view;
     }
@@ -224,6 +261,8 @@ public final class ModuleSettingsActivity extends Activity {
                     wanted ? R.string.module_system_dns_enabled : R.string.module_system_dns_disabled);
         });
         systemDnsNotApplied = body(systemDnsCard, getString(R.string.module_system_dns_not_applied));
+        systemDnsTarget = body(systemDnsCard, "");
+        systemDnsVpn = body(systemDnsCard, "");
         privateDnsState = body(systemDnsCard, "");
         privateDnsOff = button(systemDnsCard, R.string.private_dns_turn_off, view -> confirm(R.string.private_dns_explain,
                 () -> mutate("private-dns-off", R.string.private_dns_done)));
@@ -262,6 +301,69 @@ public final class ModuleSettingsActivity extends Activity {
                 () -> mutate("migrate-legacy", 0)));
     }
 
+    private void addAdvanced() {
+        advancedCard = card(R.string.module_advanced);
+        TextView disclaimer = Ui.text(this, getString(R.string.module_advanced_disclaimer), 14, R.color.on_surface);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(12));
+        shape.setColor(getColor(R.color.warning_surface));
+        disclaimer.setBackground(shape);
+        disclaimer.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams callout = new LinearLayout.LayoutParams(-1, -2);
+        callout.bottomMargin = dp(8);
+        advancedCard.addView(disclaimer, callout);
+
+        label(advancedCard, R.string.module_dns_scope);
+        body(advancedCard, getString(R.string.module_dns_scope_help));
+        RadioGroup scope = new RadioGroup(this);
+        scope.setOrientation(RadioGroup.VERTICAL);
+        advancedCard.addView(scope, new LinearLayout.LayoutParams(-1, -2));
+        scopeAll = option(scope, R.string.module_dns_scope_all);
+        scopePersonal = option(scope, R.string.module_dns_scope_personal);
+        scopeWork = option(scope, R.string.module_dns_scope_work);
+        scopeAll.setOnClickListener(view -> chooseScope("all"));
+        scopePersonal.setOnClickListener(view -> chooseScope("personal"));
+        scopeWork.setOnClickListener(view -> chooseScope("work"));
+        scopeNoWork = body(advancedCard, getString(R.string.module_dns_scope_no_work));
+
+        LinearLayout vpn = new LinearLayout(this);
+        vpn.setOrientation(LinearLayout.VERTICAL);
+        vpn.setPadding(0, dp(12), 0, 0);
+        advancedCard.addView(vpn, new LinearLayout.LayoutParams(-1, -2));
+        dnsVpn = toggle(vpn, R.string.module_dns_vpn);
+        dnsVpnHelp = body(vpn, "");
+        dnsVpn.setOnClickListener(view -> {
+            boolean wanted = dnsVpn.isChecked();
+            dnsVpn.setChecked(!wanted);
+            setAdvanced("dnsVpn", wanted ? "redirect" : "skip",
+                    wanted ? R.string.module_dns_vpn_enabled : R.string.module_dns_vpn_disabled);
+        });
+
+        LinearLayout mobile = new LinearLayout(this);
+        mobile.setOrientation(LinearLayout.VERTICAL);
+        mobile.setPadding(0, dp(12), 0, 0);
+        advancedCard.addView(mobile, new LinearLayout.LayoutParams(-1, -2));
+        taildropMobile = toggle(mobile, R.string.module_taildrop_mobile, R.string.module_taildrop_mobile_help);
+        taildropMobile.setOnClickListener(view -> {
+            boolean wanted = taildropMobile.isChecked();
+            taildropMobile.setChecked(!wanted);
+            setAdvanced("taildropMobile", wanted ? "refuse" : "allow",
+                    wanted ? R.string.module_taildrop_mobile_enabled : R.string.module_taildrop_mobile_disabled);
+        });
+    }
+
+    private void chooseScope(String value) {
+        if (current == null || value.equals(current.dnsScope)) return;
+        checkScope(current.dnsScope);
+        setAdvanced("dnsScope", value, R.string.module_dns_scope_saved);
+    }
+
+    private void checkScope(String value) {
+        scopeAll.setChecked("all".equals(value));
+        scopePersonal.setChecked("personal".equals(value));
+        scopeWork.setChecked("work".equals(value));
+    }
+
     // --- Rendering ---
 
     /** {@code engineJson}: null keeps the last engine state, empty means unreadable. */
@@ -283,6 +385,11 @@ public final class ModuleSettingsActivity extends Activity {
         systemDnsCard.setVisibility(s.hasSystemDns ? View.VISIBLE : View.GONE);
         systemDns.setChecked(s.systemDnsEnabled);
         systemDnsNotApplied.setVisibility(s.systemDnsEnabled && !s.systemDnsApplied ? View.VISIBLE : View.GONE);
+        if (s.systemDnsTarget != null) systemDnsTarget.setText(getString(R.string.module_system_dns_target, s.systemDnsTarget));
+        systemDnsTarget.setVisibility(s.systemDnsEnabled && s.systemDnsTarget != null ? View.VISIBLE : View.GONE);
+        if (s.systemDnsVpn != null) systemDnsVpn.setText(getString("redirect".equals(s.dnsVpn)
+                ? R.string.module_system_dns_vpn_redirect : R.string.module_system_dns_vpn_skip, s.systemDnsVpn));
+        systemDnsVpn.setVisibility(s.systemDnsEnabled && s.systemDnsVpn != null ? View.VISIBLE : View.GONE);
         int privateText = "hostname".equals(s.privateDns) ? R.string.private_dns_state_strict
                 : "off".equals(s.privateDns) ? R.string.private_dns_state_off : R.string.private_dns_state_auto;
         privateDnsState.setText(getString(R.string.private_dns_state, getString(privateText)));
@@ -295,6 +402,8 @@ public final class ModuleSettingsActivity extends Activity {
         migrate.setVisibility(s.migrationRequired ? View.VISIBLE : View.GONE);
         ((View) engineFacts.getParent().getParent()).setVisibility(engine == null ? View.GONE : View.VISIBLE);
         if (engine != null) renderEngine();
+        ((View) advancedCard.getParent()).setVisibility(s.hasAdvanced ? View.VISIBLE : View.GONE);
+        if (s.hasAdvanced) renderAdvanced(s);
         sections.setVisibility(View.VISIBLE);
         applyEnabled();
     }
@@ -315,6 +424,17 @@ public final class ModuleSettingsActivity extends Activity {
         engineApply.setVisibility(standalone && !staged.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
+    private void renderAdvanced(ModuleStatus s) {
+        checkScope(s.dnsScope);
+        scopeNoWork.setVisibility(s.workProfile ? View.GONE : View.VISIBLE);
+        dnsVpn.setChecked("redirect".equals(s.dnsVpn));
+        String help = getString(R.string.module_dns_vpn_help, s.systemDnsTarget == null ? ""
+                : getString(R.string.module_dns_vpn_target, s.systemDnsTarget));
+        if (s.systemDnsPrivateResolver) help += " " + getString(R.string.module_dns_vpn_private);
+        describe(dnsVpn, dnsVpnHelp, help);
+        taildropMobile.setChecked("refuse".equals(s.taildropMobile));
+    }
+
     private void applyEnabled() {
         for (View control : controls) control.setEnabled(!busy);
         if (busy || current == null) return;
@@ -323,6 +443,9 @@ public final class ModuleSettingsActivity extends Activity {
         connect.setEnabled(!blocked);
         acceptDns.setEnabled(!blocked);
         systemDns.setEnabled(!blocked);
+        // Work-profile scopes stay selectable only to leave them when no work profile exists any more.
+        scopePersonal.setEnabled(current.workProfile || "personal".equals(current.dnsScope));
+        scopeWork.setEnabled(current.workProfile || "work".equals(current.dnsScope));
     }
 
     private String orUnknown(String value) { return value == null ? getString(R.string.module_unknown) : value; }
@@ -368,10 +491,10 @@ public final class ModuleSettingsActivity extends Activity {
         });
     }
 
-    /** Runs one action (null: none), then re-reads status and, when readable, engine state. */
-    private void runThenRefresh(String action, int message) {
+    /** Runs one action (null: none) with optional stdin, then re-reads status and, when readable, engine state. */
+    private void runThenRefresh(String action, String input, int message) {
         run(() -> {
-            if (action != null) RootCommand.run(action);
+            if (action != null) RootCommand.run(action, input);
             String status = RootCommand.run("status-json");
             String engineStatus;
             try { engineStatus = RootCommand.run("engine-status"); }
@@ -385,12 +508,16 @@ public final class ModuleSettingsActivity extends Activity {
         });
     }
 
-    private void refresh() { runThenRefresh(null, 0); }
+    private void refresh() { runThenRefresh(null, null, 0); }
 
-    private void mutate(String action, int message) { runThenRefresh(action, message); }
+    private void mutate(String action, int message) { runThenRefresh(action, null, message); }
+
+    private void setAdvanced(String key, String value, int message) {
+        runThenRefresh("set-advanced", key + "=" + value, message);
+    }
 
     private void engineAction(String action, int progress) {
-        runThenRefresh(action, 0);
+        runThenRefresh(action, null, 0);
         if (busy) notice.setText(progress);
     }
 

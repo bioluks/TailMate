@@ -104,8 +104,11 @@ public final class HistoryActivity extends Activity {
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         labels.addView(name, new LinearLayout.LayoutParams(-1, -2));
-        String summary = entry.peer == null ? context.getString(verb, "").trim() : context.getString(verb, entry.peer);
-        if (entry.detail != null) summary += " · " + entry.detail;
+        // A peerless cancellation (incoming) puts its detail in the peer slot: "Cancelled · Refused on mobile data".
+        boolean detailAsPeer = entry.peer == null && entry.detail != null && entry.kind == TransferHistory.Kind.CANCELLED;
+        String summary = detailAsPeer ? context.getString(verb, entry.detail)
+                : entry.peer == null ? context.getString(verb, "").trim() : context.getString(verb, entry.peer);
+        if (!detailAsPeer && entry.detail != null) summary += " · " + entry.detail;
         TextView sub = Ui.text(context, summary, 13, R.color.muted);
         sub.setMaxLines(2);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
