@@ -1,26 +1,26 @@
 {
   "binaries": {
-    "tailscale-arm": "fc44d4fe005fa38ba74ce8ea72e72b2a5a1e6ab120ae48bf9a0a022ba3f987d9",
-    "tailscale-arm64": "efba95096e7b51e59b62b3db175af1d585a023208874590b01d37046f4d9375c",
-    "tailscaled-arm": "df092b6442840d4089c8e5229fd163cd55f41ebfb95f5925f73ba6178297b469",
-    "tailscaled-arm64": "dbed42a729300678248cc760541cbd85dcf04174e5c23eeda57bf1bd0b32fc5e"
+    "tailscale-arm": "ed9a4926bb67ff5f57043af84b77e30a5d7a31f6b119e6cc80c998317634c880",
+    "tailscale-arm64": "6454518aea5bdec2a26adebc3acc8fc84960183ed1ea9b3e4d6d1166961dda00",
+    "tailscaled-arm": "c0641791df586ea8d5fa9c58c4959efd6d9aa5b233b905a8ade56ea5c73f0584",
+    "tailscaled-arm64": "2a448da8278dfbb5fe0b4ead48b4a2564ecf2c19b830592ad153f3267be00458"
   },
   "build": {
     "CGO_ENABLED": "0",
     "GOARM": "7",
     "GOOS": "linux",
     "buildvcs": false,
-    "ldflags": "-s -w -buildid= -X tailscale.com/version.shortStamp=1.104.7 -X tailscale.com/version.longStamp=1.104.7-tm-android-compat-2-11a3925ced3c -X tailscale.com/version.gitCommitStamp=cbc74fe48ef1b1649f69a4d9a602319427e25102",
+    "ldflags": "-s -w -buildid= -X tailscale.com/version.shortStamp=1.104.7 -X tailscale.com/version.longStamp=1.104.7-tm-android-compat-2-ec3c6bcdb67d -X tailscale.com/version.gitCommitStamp=cbc74fe48ef1b1649f69a4d9a602319427e25102",
     "tags": "ts_omit_clientupdate",
     "trimpath": true
   },
   "compatibility": "android-compat-2",
-  "longVersion": "1.104.7-tm-android-compat-2-11a3925ced3c",
-  "patchSetSha256": "11a3925ced3cc9488b2f1d0afa737dcd04adbde845597be0807851c2bf7bbb8b",
+  "longVersion": "1.104.7-tm-android-compat-2-ec3c6bcdb67d",
+  "patchSetSha256": "ec3c6bcdb67de7445892f0d47bbd009949460c4466bc82613da666c23132b260",
   "patches": {
     "0001-old-kernel-netlink.patch": "705e7602e9d18aa1fdfdc255b87806c8ac6fb8df22032b4ec7bf7eeb83303d19",
     "0002-android-dns.patch": "e7ca36f57891c63fe62a23c920a34619c38957e0a934c32c00fda4bce4a8a9d5",
-    "0003-taildrop-incoming-progress.patch": "255dab6fe8435f333a3cfaad9d3e876401ca41282add291db98efc6bef046464"
+    "0003-taildrop-incoming-progress.patch": "5537917dca8d62c97f3b014e131481db30c30b2be22a1d127322cc2b526678b7"
   },
   "sourceSha256": "fa1c922b33d0f6db6b073800d7a62fa84081323d247b21547c63a98ed7ecac14",
   "sourceUrl": "https://github.com/tailscale/tailscale/archive/refs/tags/v1.104.7.tar.gz",

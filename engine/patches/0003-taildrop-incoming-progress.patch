@@ -174,8 +174,8 @@ index c1def2a..8fd0957 100644
 +		t.Fatalf("got %d in-progress notifies (received %v); want at least 3", during, copied)
 +	}
 +	for i := 1; i < len(copied); i++ {
-+		if copied[i] <= copied[i-1] {
-+			t.Errorf("progress not increasing: %v", copied)
++		if copied[i] < copied[i-1] || copied[len(copied)-1] != 500 {
++			t.Errorf("progress not increasing to 500: %v", copied)
 +		}
 +	}
 +	if got := mgr.IncomingFiles(); len(got) != 0 {
