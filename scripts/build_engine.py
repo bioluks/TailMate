@@ -19,9 +19,9 @@ REVISION = "cbc74fe48ef1b1649f69a4d9a602319427e25102"
 SOURCE_URL = f"https://github.com/tailscale/tailscale/archive/refs/tags/v{VERSION}.tar.gz"
 SOURCE_SHA256 = "fa1c922b33d0f6db6b073800d7a62fa84081323d247b21547c63a98ed7ecac14"
 TOOLCHAIN = "go1.27.4"
-COMPATIBILITY = "android-compat-1"
+COMPATIBILITY = "android-compat-2"
 BUILD_TAGS = "ts_omit_clientupdate"
-TEST_PACKAGES = ("./net/netmon", "./net/dnscache", "./feature/androiddns", "./net/dns", "./cmd/tailscale")
+TEST_PACKAGES = ("./net/netmon", "./net/dnscache", "./feature/androiddns", "./net/dns", "./cmd/tailscale", "./feature/taildrop")
 LOCK = ROOT / "engine" / "engine-build.json"
 
 

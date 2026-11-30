@@ -1,0 +1,221 @@
+diff --git a/feature/taildrop/send.go b/feature/taildrop/send.go
+index 668166d..bdf9eb1 100644
+--- a/feature/taildrop/send.go
++++ b/feature/taildrop/send.go
+@@ -4,8 +4,10 @@
+ package taildrop
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"io"
++	"io/fs"
+ 	"sync"
+ 	"time"
+ 
+@@ -30,30 +32,43 @@ type incomingFile struct {
+ 	partialPath    string    // non-empty in direct mode
+ 	finalPath      string    // not used in direct mode
+ 
++	// fileOps and partialName locate the partial file being written; if it
++	// disappears mid-transfer the copy is aborted with errIncomingCancelled.
++	fileOps     FileOps
++	partialName string
++	openedPath  string // path returned by OpenWriter, in every mode
++
+ 	mu         sync.Mutex
+ 	copied     int64
+ 	done       bool
+ 	lastNotify time.Time
+ }
+ 
++// errIncomingCancelled reports that the partial file of an incoming transfer
++// was removed while it was being received.
++var errIncomingCancelled = errors.New("incoming file cancelled")
++
+ func (f *incomingFile) Write(p []byte) (n int, err error) {
+ 	n, err = f.w.Write(p)
+ 
+ 	var needNotify bool
+-	defer func() {
+-		if needNotify {
+-			f.sendFileNotify()
+-		}
+-	}()
+ 	if n > 0 {
+ 		f.mu.Lock()
+-		defer f.mu.Unlock()
+ 		f.copied += int64(n)
+ 		now := f.clock.Now()
+ 		if f.lastNotify.IsZero() || now.Sub(f.lastNotify) > time.Second {
+ 			f.lastNotify = now
+ 			needNotify = true
+ 		}
++		f.mu.Unlock()
++	}
++	if needNotify {
++		if err == nil && f.fileOps != nil && f.partialName != "" {
++			if _, serr := f.fileOps.Stat(f.partialName); errors.Is(serr, fs.ErrNotExist) {
++				return n, errIncomingCancelled
++			}
++		}
++		f.sendFileNotify()
+ 	}
+ 	return n, err
+ }
+@@ -109,6 +124,9 @@ func (m *manager) PutFile(id clientID, baseName string, r io.Reader, offset, len
+ 			started:        m.opts.Clock.Now(),
+ 			size:           length,
+ 			sendFileNotify: m.opts.SendFileNotify,
++			fileOps:        m.opts.fileOps,
++			partialName:    partialName,
++			openedPath:     partialPath,
+ 		}
+ 		if m.opts.DirectFileMode {
+ 			inFile.partialPath = partialPath
+@@ -135,7 +153,13 @@ func (m *manager) PutFile(id clientID, baseName string, r io.Reader, offset, len
+ 	}
+ 
+ 	// Copy the contents of the file to the writer.
+-	copyLength, err := io.Copy(wc, r)
++	copyLength, err := io.Copy(inFile, r)
++	if errors.Is(err, errIncomingCancelled) {
++		m.incomingFiles.Delete(inFileKey)
++		m.opts.SendFileNotify()
++		m.opts.Logf("put Copy cancelled: partial file removed")
++		return 0, errIncomingCancelled
++	}
+ 	if err != nil {
+ 		return 0, m.redactAndLogError("Copy", err)
+ 	}
+diff --git a/feature/taildrop/send_test.go b/feature/taildrop/send_test.go
+index c1def2a..8fd0957 100644
+--- a/feature/taildrop/send_test.go
++++ b/feature/taildrop/send_test.go
+@@ -4,10 +4,15 @@
+ package taildrop
+ 
+ import (
++	"errors"
++	"io"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+ 	"testing"
++	"time"
++
++	"tailscale.com/tstest"
+ 
+ 	"tailscale.com/tstime"
+ 	"tailscale.com/util/must"
+@@ -67,3 +72,110 @@ func TestPutFile(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// stepReader yields one chunk per Read and advances the fake clock by a
++// second before each chunk, simulating a slow multi-second transfer.
++type stepReader struct {
++	clock  *tstest.Clock
++	chunks int
++	before func(i int)
++	i      int
++}
++
++func (r *stepReader) Read(p []byte) (int, error) {
++	if r.i >= r.chunks {
++		return 0, io.EOF
++	}
++	if r.before != nil {
++		r.before(r.i)
++	}
++	r.i++
++	r.clock.Advance(1500 * time.Millisecond)
++	n := min(len(p), 100)
++	for j := range n {
++		p[j] = 'x'
++	}
++	return n, nil
++}
++
++func newSlowManager(t *testing.T, clock *tstest.Clock, notify func()) (*manager, string) {
++	dir := t.TempDir()
++	return managerOptions{
++		Logf:           t.Logf,
++		Clock:          tstime.DefaultClock{Clock: clock},
++		fileOps:        must.Get(newFileOps(dir)),
++		SendFileNotify: notify,
++	}.New(), dir
++}
++
++func TestPutFileProgressNotify(t *testing.T) {
++	clock := tstest.NewClock(tstest.ClockOpts{Start: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)})
++	var mgr *manager
++	var during int
++	var copied []int64
++	mgr, _ = newSlowManager(t, clock, func() {
++		if mgr == nil {
++			return
++		}
++		for _, f := range mgr.IncomingFiles() {
++			during++
++			copied = append(copied, f.Received)
++		}
++	})
++	r := &stepReader{clock: clock, chunks: 5}
++	n, err := mgr.PutFile(clientID("0"), "slow.bin", r, 0, -1)
++	if err != nil {
++		t.Fatalf("PutFile: %v", err)
++	}
++	if n != 500 {
++		t.Fatalf("PutFile length = %d; want 500", n)
++	}
++	if during < 3 {
++		t.Fatalf("got %d in-progress notifies (received %v); want at least 3", during, copied)
++	}
++	for i := 1; i < len(copied); i++ {
++		if copied[i] <= copied[i-1] {
++			t.Errorf("progress not increasing: %v", copied)
++		}
++	}
++	if got := mgr.IncomingFiles(); len(got) != 0 {
++		t.Errorf("IncomingFiles after completion = %v; want empty", got)
++	}
++}
++
++func TestPutFileCancelByRemovingPartial(t *testing.T) {
++	clock := tstest.NewClock(tstest.ClockOpts{Start: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)})
++	var mgr *manager
++	var lastEmpty bool
++	mgr, dir := newSlowManager(t, clock, func() {
++		if mgr != nil {
++			lastEmpty = len(mgr.IncomingFiles()) == 0
++		}
++	})
++	id := clientID("0")
++	r := &stepReader{clock: clock, chunks: 10, before: func(i int) {
++		if i != 3 {
++			return
++		}
++		files := mgr.IncomingFiles()
++		if len(files) != 1 {
++			t.Errorf("IncomingFiles mid-copy = %v; want one entry", files)
++		}
++		if err := os.Remove(filepath.Join(dir, "big.bin"+id.partialSuffix())); err != nil {
++			t.Errorf("remove partial: %v", err)
++		}
++	}}
++	_, err := mgr.PutFile(id, "big.bin", r, 0, 1000)
++	if !errors.Is(err, errIncomingCancelled) {
++		t.Fatalf("PutFile error = %v; want %v", err, errIncomingCancelled)
++	}
++	if r.i >= r.chunks {
++		t.Errorf("copy was not aborted early: read %d of %d chunks", r.i, r.chunks)
++	}
++	if !lastEmpty {
++		t.Errorf("final notify did not report an empty IncomingFiles list")
++	}
++	if _, err := os.Stat(filepath.Join(dir, "big.bin")); !os.IsNotExist(err) {
++		t.Errorf("final file exists after cancel: %v", err)
++	}
++}
