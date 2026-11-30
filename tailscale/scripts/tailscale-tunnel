@@ -6,6 +6,7 @@ SCRIPT_DIR=${0%/*}
 tunnel_health() {
   local status
   status=$(cli_json status status --json) || return 1
+  status_facts "$status" || return 1
   data_plane_health "$status"
 }
 tunnel_start() {

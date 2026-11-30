@@ -20,6 +20,9 @@
 
 SYSTEM_DNS_FLAG="$TS_DIR/system-dns-enabled"
 SYSTEM_DNS_MARK="$TS_DIR/system-dns-applied"
+# Applied rule signature (scope, VPN mode, work user ids). Kept apart from the
+# flag file, which is read as exactly four fields.
+SYSTEM_DNS_SCOPE_FILE="$TS_DIR/system-dns-scope"
 SYSTEM_DNS_CHAIN=TM_SYSDNS
 SYSTEM_DNS_CHAIN6=TM_SYSDNS6
 SYSTEM_DNS_DISCOVERED=
@@ -28,6 +31,12 @@ SYSTEM_DNS_TARGET6=
 SYSTEM_DNS_NODE4=
 SYSTEM_DNS_NODE6=
 SYSTEM_DNS_JSON=
+SYSTEM_DNS_USERS=
+SYSTEM_DNS_USERS_CHECKED=
+SYSTEM_DNS_SCOPE=all
+SYSTEM_DNS_VPN_MODE=skip
+SYSTEM_DNS_RANGES=
+SYSTEM_DNS_RULES=1
 
 system_dns_enabled() { [ -f "$SYSTEM_DNS_FLAG" ]; }
 system_dns_owned() { [ -f "$SYSTEM_DNS_FLAG" ] || [ -f "$SYSTEM_DNS_MARK" ]; }
@@ -37,27 +46,161 @@ system_dns_cli() {
   bounded "$TM_CLI_TIMEOUT" "$TAILSCALE_BIN" --socket="$SOCKET_FILE" "$@"
 }
 
-
-# Coordination-server DNS values and this node's tailnet addresses.
-system_dns_discover() {
-  [ -z "${SYSTEM_DNS_DISCOVERED:-}" ] || return 0
-  SYSTEM_DNS_JSON=$(system_dns_cli dns status --json 2>/dev/null) || return 1
+# First IPv4 and IPv6 resolver addresses from `tailscale dns status --json`.
+system_dns_parse() {
+  SYSTEM_DNS_JSON=$1
   SYSTEM_DNS_TARGET4=$(printf '%s\n' "$SYSTEM_DNS_JSON" |
     grep -o '"Addr":[[:space:]]*"[0-9][0-9.]*"' | head -n 1 |
     grep -oE '[0-9][0-9.]*' | tail -n 1)
   SYSTEM_DNS_TARGET6=$(printf '%s\n' "$SYSTEM_DNS_JSON" |
     grep -o '"Addr":[[:space:]]*"[0-9a-fA-F:]*"' | grep ':' | head -n 1 |
     grep -oE '[0-9a-fA-F:]*' | tail -n 1)
+  if [ -n "$SYSTEM_DNS_TARGET4" ] || [ -n "$SYSTEM_DNS_TARGET6" ]; then
+    SYSTEM_DNS_DISCOVERED=1
+    return 0
+  fi
+  return 1
+}
+
+# Coordination-server DNS values and this node's tailnet addresses.
+system_dns_discover() {
+  [ -z "${SYSTEM_DNS_DISCOVERED:-}" ] || return 0
+  local json
+  json=$(system_dns_cli dns status --json 2>/dev/null) || return 1
   SYSTEM_DNS_NODE4=$(system_dns_cli ip -4 2>/dev/null | head -n 1)
   SYSTEM_DNS_NODE6=$(system_dns_cli ip -6 2>/dev/null | head -n 1)
-  [ -n "$SYSTEM_DNS_TARGET4" ] || [ -n "$SYSTEM_DNS_TARGET6" ] || return 1
-  SYSTEM_DNS_DISCOVERED=1
+  system_dns_parse "$json"
+}
+
+# Status already holds the node addresses (TailscaleIPs); reuse its replies
+# instead of separate CLI calls. Arguments: dns-status JSON, address list.
+system_dns_discover_from() {
+  local address
+  SYSTEM_DNS_NODE4=
+  SYSTEM_DNS_NODE6=
+  for address in $2; do
+    case "$address" in
+      *:*) [ -n "$SYSTEM_DNS_NODE6" ] || SYSTEM_DNS_NODE6=$address ;;
+      *.*) [ -n "$SYSTEM_DNS_NODE4" ] || SYSTEM_DNS_NODE4=$address ;;
+    esac
+  done
+  [ -n "$1" ] && system_dns_parse "$1"
 }
 
 system_dns_desired() {
   printf '%s %s %s %s\n' \
     "${SYSTEM_DNS_TARGET4:-none}" "${SYSTEM_DNS_TARGET6:-none}" \
     "${SYSTEM_DNS_NODE4:-none}" "${SYSTEM_DNS_NODE6:-none}"
+}
+
+# Android user ids of managed (work) profiles, one per line, sorted.
+system_dns_work_users() {
+  local output id bit users_dir="${TM_USERS_DIR:-/data/system/users}"
+  # awk owns $i; these are not shell expansions.
+  # shellcheck disable=SC2016
+  if output=$(bounded 2 cmd user list -v 2>/dev/null) && [ -n "$output" ]; then
+    printf '%s\n' "$output" | awk_command '
+      /MANAGED_PROFILE/ || /type=profile\.MANAGED/ {
+        for (i = 1; i <= NF; i++) if ($i ~ /^id=[0-9]+,?$/) { v = $i; sub(/^id=/, "", v); sub(/,$/, "", v); print v }
+      }'
+  else
+    # Older shells: UserInfo{ID:NAME:FLAGS}; FLAG_MANAGED_PROFILE is 0x20.
+    bounded 2 pm list users 2>/dev/null | awk_command '
+      /UserInfo\{[0-9]+:/ {
+        line = $0; sub(/^.*UserInfo\{/, "", line); id = line; sub(/:.*$/, "", id)
+        flags = line; sub(/\}.*$/, "", flags); sub(/^.*:/, "", flags); flags = tolower(flags)
+        bit = 0
+        if (length(flags) >= 2) bit = int((index("0123456789abcdef", substr(flags, length(flags) - 1, 1)) - 1) / 2) % 2
+        print id, bit
+      }' | while read -r id bit; do
+        if [ "$bit" = 1 ] || grep -q -s -- 'profile.MANAGED' "$users_dir/$id.xml"; then printf '%s\n' "$id"; fi
+      done
+  fi | while IFS= read -r id; do
+    case "$id" in '' | *[!0-9]* | ??????*) continue ;; esac
+    printf '%s\n' "$id"
+  done | sort -n -u
+}
+
+# Work-profile user ids (comma-separated, "-" when none), cached per process.
+system_dns_users() {
+  if [ -z "$SYSTEM_DNS_USERS_CHECKED" ]; then
+    SYSTEM_DNS_USERS=$(system_dns_work_users | tr '\n' ',')
+    SYSTEM_DNS_USERS=${SYSTEM_DNS_USERS%,}
+    SYSTEM_DNS_USERS_CHECKED=1
+  fi
+}
+
+system_dns_users_from() {
+  local id list=
+  for id in $1; do
+    case "$id" in '' | *[!0-9]* | ??????*) continue ;; esac
+    list="$list${list:+,}$id"
+  done
+  SYSTEM_DNS_USERS=$list
+  SYSTEM_DNS_USERS_CHECKED=1
+}
+
+# Desired scope from advanced settings and the current work profiles.
+# SYSTEM_DNS_RULES=0: scope "work" without a work profile installs nothing.
+system_dns_scope_load() {
+  local id rest
+  load_advanced
+  SYSTEM_DNS_SCOPE=$ADVANCED_DNS_SCOPE
+  SYSTEM_DNS_VPN_MODE=$ADVANCED_DNS_VPN
+  SYSTEM_DNS_RANGES=
+  SYSTEM_DNS_RULES=1
+  [ "$SYSTEM_DNS_SCOPE" != all ] || return 0
+  system_dns_users
+  rest=$SYSTEM_DNS_USERS
+  while [ -n "$rest" ]; do
+    id=${rest%%,*}
+    case "$rest" in *,*) rest=${rest#*,} ;; *) rest= ;; esac
+    SYSTEM_DNS_RANGES="$SYSTEM_DNS_RANGES${SYSTEM_DNS_RANGES:+ }$((id * 100000))-$((id * 100000 + 99999))"
+  done
+  if [ "$SYSTEM_DNS_SCOPE" = work ] && [ -z "$SYSTEM_DNS_RANGES" ]; then SYSTEM_DNS_RULES=0; fi
+}
+
+system_dns_signature() {
+  local users=-
+  [ "$SYSTEM_DNS_SCOPE" = all ] || users=${SYSTEM_DNS_USERS:--}
+  printf '%s %s %s\n' "$SYSTEM_DNS_SCOPE" "$SYSTEM_DNS_VPN_MODE" "$users"
+}
+
+system_dns_signature_matches() {
+  local stored
+  [ -f "$SYSTEM_DNS_SCOPE_FILE" ] || return 1
+  IFS= read -r stored < "$SYSTEM_DNS_SCOPE_FILE" 2>/dev/null || return 1
+  [ "$stored" = "$(system_dns_signature)" ]
+}
+
+# Active VPN of another app: the first UP tun*/ipsec* interface (IFF_UP is
+# bit 0 of the sysfs flags). The module's own interface never counts.
+system_dns_vpn_interface() {
+  local net="${TM_SYSFS_NET:-/sys/class/net}" path name flags
+  for path in "$net"/tun* "$net"/ipsec*; do
+    name=${path##*/}
+    case "$name" in '' | *[!A-Za-z0-9_.-]*) continue ;; esac
+    [ "$name" != "$TUN_NAME" ] && [ "$name" != tailscale0 ] || continue
+    IFS= read -r flags < "$path/flags" 2>/dev/null || continue
+    case "$flags" in 0x*[13579bBdDfF]) printf '%s\n' "$name"; return 0 ;; esac
+  done
+  return 1
+}
+
+# Private resolvers are reachable only through the tailnet or LAN:
+# 100.64.0.0/10, 10/8, 172.16/12 and 192.168/16.
+system_dns_private_address() {
+  local first second rest
+  case "$1" in '' | *[!0-9.]*) return 1 ;; esac
+  first=${1%%.*}; rest=${1#*.}; second=${rest%%.*}
+  case "$second" in '' | *[!0-9]*) return 1 ;; esac
+  case "$first" in
+    10) return 0 ;;
+    100) [ "$second" -ge 64 ] && [ "$second" -le 127 ] ;;
+    172) [ "$second" -ge 16 ] && [ "$second" -le 31 ] ;;
+    192) [ "$second" = 168 ] ;;
+    *) return 1 ;;
+  esac
 }
 
 system_dns_probe() {
@@ -174,6 +317,7 @@ system_dns_private_off() {
 system_dns_remove_all() {
   local protocol stored4 stored6 node4 node6
   stored4=none; stored6=none; node4=none; node6=none
+  rm -f "$SYSTEM_DNS_SCOPE_FILE"
   if [ -f "$SYSTEM_DNS_FLAG" ]; then
     read -r stored4 stored6 node4 node6 < "$SYSTEM_DNS_FLAG" 2>/dev/null || true
   fi
@@ -218,6 +362,7 @@ system_dns_remove_all() {
 
 # Guarded cleanup: never touches netfilter unless this feature owns rules.
 system_dns_remove_quiet() {
+  rm -f "$SYSTEM_DNS_SCOPE_FILE"
   system_dns_owned || return 0
   system_dns_remove_all
   rm -f "$SYSTEM_DNS_MARK"
@@ -227,39 +372,96 @@ system_dns_chain_present() {
   system_dns_tool iptables && iptables -t nat -S "$SYSTEM_DNS_CHAIN" >/dev/null 2>&1
 }
 
-system_dns_snat_present() {
+# Netfilter half of the applied check, for the targets saved in the flag file.
+# It needs no daemon query, so status can run it concurrently.
+system_dns_rules_present() {
   local stored4 stored6 node4 node6
   [ -f "$SYSTEM_DNS_FLAG" ] || return 1
   read -r stored4 stored6 node4 node6 < "$SYSTEM_DNS_FLAG" 2>/dev/null || return 1
-  [ "$stored4" = "${SYSTEM_DNS_TARGET4:-none}" ] || return 1
-  [ "$stored6" = "${SYSTEM_DNS_TARGET6:-none}" ] || return 1
+  system_dns_chain_present &&
+    iptables -t nat -C OUTPUT -p udp --dport 53 -j "$SYSTEM_DNS_CHAIN" >/dev/null 2>&1 &&
+    iptables -t nat -C OUTPUT -p tcp --dport 53 -j "$SYSTEM_DNS_CHAIN" >/dev/null 2>&1 || return 1
   if [ "$stored4" != none ] && [ "$node4" != none ]; then
     iptables -t nat -C POSTROUTING -o tailscale0 -p udp --dport 53 -d "$stored4" -j SNAT --to-source "$node4" >/dev/null 2>&1 || return 1
     iptables -t nat -C POSTROUTING -o tailscale0 -p tcp --dport 53 -d "$stored4" -j SNAT --to-source "$node4" >/dev/null 2>&1 || return 1
   fi
 }
 
-system_dns_applied() {
+system_dns_targets_match() {
+  local stored4 stored6 node4 node6
+  [ -f "$SYSTEM_DNS_FLAG" ] || return 1
+  read -r stored4 stored6 node4 node6 < "$SYSTEM_DNS_FLAG" 2>/dev/null || return 1
+  [ "$stored4" = "${SYSTEM_DNS_TARGET4:-none}" ] && [ "$stored6" = "${SYSTEM_DNS_TARGET6:-none}" ]
+}
+
+system_dns_scope_ready() {
+  [ -n "${SYSTEM_DNS_SCOPE_LOADED:-}" ] && return 0
+  system_dns_scope_load
+  SYSTEM_DNS_SCOPE_LOADED=1
+}
+
+# Everything except the netfilter rules matches the desired configuration:
+# resolver, scope, VPN handling and the current work profiles.
+system_dns_state_ok() {
   system_dns_owned || return 1
   system_dns_discover || return 1
-  system_dns_chain_present &&
-    iptables -t nat -C OUTPUT -p udp --dport 53 -j "$SYSTEM_DNS_CHAIN" >/dev/null 2>&1 &&
-    iptables -t nat -C OUTPUT -p tcp --dport 53 -j "$SYSTEM_DNS_CHAIN" >/dev/null 2>&1 &&
-    system_dns_snat_present
+  system_dns_scope_ready
+  [ "$SYSTEM_DNS_RULES" = 1 ] && system_dns_signature_matches && system_dns_targets_match
+}
+
+system_dns_applied() { system_dns_state_ok && system_dns_rules_present; }
+
+# Nothing to re-apply: either the rules are current, or scope "work" without a
+# work profile was applied as "no rules" for the current profile set.
+system_dns_current() {
+  system_dns_owned || return 1
+  system_dns_discover || return 1
+  system_dns_scope_ready
+  if [ "$SYSTEM_DNS_RULES" = 0 ]; then system_dns_signature_matches; return $?; fi
+  system_dns_applied
+}
+
+# Scope and VPN exclusions shared by the IPv4 and IPv6 chains: TOOL TABLE CHAIN.
+system_dns_exclusions() {
+  local tool="$1" table="$2" chain="$3" range
+  if [ "$SYSTEM_DNS_VPN_MODE" = skip ]; then
+    # Queries Android routes into another VPN keep that VPN's resolver.
+    "$tool" -t "$table" -A "$chain" -o tun+ -j RETURN || return 1
+    "$tool" -t "$table" -A "$chain" -o ipsec+ -j RETURN || return 1
+  fi
+  if [ "$SYSTEM_DNS_SCOPE" = personal ]; then
+    for range in $SYSTEM_DNS_RANGES; do
+      "$tool" -t "$table" -A "$chain" -m owner --uid-owner "$range" -j RETURN || return 1
+    done
+  fi
+}
+
+# Final port-53 rule for one protocol: TOOL TABLE CHAIN PROTOCOL ACTION...
+# Scope "work" matches only the work profiles' uid ranges.
+system_dns_redirect() {
+  local tool="$1" table="$2" chain="$3" protocol="$4" range
+  shift 4
+  if [ "$SYSTEM_DNS_SCOPE" = work ]; then
+    for range in $SYSTEM_DNS_RANGES; do
+      "$tool" -t "$table" -A "$chain" -p "$protocol" --dport 53 -m owner --uid-owner "$range" "$@" || return 1
+    done
+    return 0
+  fi
+  "$tool" -t "$table" -A "$chain" -p "$protocol" --dport 53 "$@"
 }
 
 # IPv6 fallback when NAT is missing: reject port 53 instead of leaking
 # carrier IPv6 resolvers, so lookups fall back to the redirected IPv4 path.
 system_dns_apply6() {
-  local protocol
   system_dns_tool ip6tables || return 1
   if ip6tables -t nat -S >/dev/null 2>&1 && [ -n "$SYSTEM_DNS_TARGET6" ] && [ -n "$SYSTEM_DNS_NODE6" ]; then
     ip6tables -t nat -N "$SYSTEM_DNS_CHAIN6" || return 1
     ip6tables -t nat -A "$SYSTEM_DNS_CHAIN6" -m mark --mark 0x80000/0xff0000 -j RETURN || return 1
     ip6tables -t nat -A "$SYSTEM_DNS_CHAIN6" -d ::1/128 -j RETURN || return 1
     ip6tables -t nat -A "$SYSTEM_DNS_CHAIN6" -d "$SYSTEM_DNS_TARGET6" -j RETURN || return 1
-    ip6tables -t nat -A "$SYSTEM_DNS_CHAIN6" -p udp --dport 53 -j DNAT --to-destination "[$SYSTEM_DNS_TARGET6]:53" || return 1
-    ip6tables -t nat -A "$SYSTEM_DNS_CHAIN6" -p tcp --dport 53 -j DNAT --to-destination "[$SYSTEM_DNS_TARGET6]:53" || return 1
+    system_dns_exclusions ip6tables nat "$SYSTEM_DNS_CHAIN6" || return 1
+    system_dns_redirect ip6tables nat "$SYSTEM_DNS_CHAIN6" udp -j DNAT --to-destination "[$SYSTEM_DNS_TARGET6]:53" || return 1
+    system_dns_redirect ip6tables nat "$SYSTEM_DNS_CHAIN6" tcp -j DNAT --to-destination "[$SYSTEM_DNS_TARGET6]:53" || return 1
     ip6tables -t nat -I OUTPUT 1 -p udp --dport 53 -j "$SYSTEM_DNS_CHAIN6" || return 1
     ip6tables -t nat -I OUTPUT 1 -p tcp --dport 53 -j "$SYSTEM_DNS_CHAIN6" || return 1
     ip6tables -t nat -I POSTROUTING 1 -o tailscale0 -p udp --dport 53 -d "$SYSTEM_DNS_TARGET6" -j SNAT --to-source "$SYSTEM_DNS_NODE6" || return 1
@@ -269,8 +471,9 @@ system_dns_apply6() {
   ip6tables -N "$SYSTEM_DNS_CHAIN6" || return 1
   ip6tables -A "$SYSTEM_DNS_CHAIN6" -m mark --mark 0x80000/0xff0000 -j RETURN || return 1
   ip6tables -A "$SYSTEM_DNS_CHAIN6" -d ::1/128 -j RETURN || return 1
-  ip6tables -A "$SYSTEM_DNS_CHAIN6" -p udp --dport 53 -j REJECT --reject-with icmp6-port-unreachable || return 1
-  ip6tables -A "$SYSTEM_DNS_CHAIN6" -p tcp --dport 53 -j REJECT --reject-with tcp-reset || return 1
+  system_dns_exclusions ip6tables filter "$SYSTEM_DNS_CHAIN6" || return 1
+  system_dns_redirect ip6tables filter "$SYSTEM_DNS_CHAIN6" udp -j REJECT --reject-with icmp6-port-unreachable || return 1
+  system_dns_redirect ip6tables filter "$SYSTEM_DNS_CHAIN6" tcp -j REJECT --reject-with tcp-reset || return 1
   ip6tables -I OUTPUT 1 -p udp --dport 53 -j "$SYSTEM_DNS_CHAIN6" || return 1
   ip6tables -I OUTPUT 1 -p tcp --dport 53 -j "$SYSTEM_DNS_CHAIN6" || return 1
 }
@@ -281,6 +484,17 @@ system_dns_apply() {
   daemon_running || { echo 'The owned Tailscale daemon must be running' >&2; return 1; }
   system_dns_discover || { echo 'Could not read the tailnet DNS configuration from the daemon' >&2; return 1; }
   [ -n "$SYSTEM_DNS_TARGET4" ] || { echo 'The tailnet has no IPv4 DNS nameserver; configure one in your coordination server' >&2; return 1; }
+  system_dns_scope_load
+  SYSTEM_DNS_SCOPE_LOADED=1
+  if [ "$SYSTEM_DNS_RULES" = 0 ]; then
+    # Scope "work" without a work profile: nothing to redirect until one exists.
+    system_dns_remove_all
+    rm -f "$SYSTEM_DNS_MARK"
+    if system_dns_enabled; then system_dns_desired > "$SYSTEM_DNS_FLAG" || return 1; fi
+    system_dns_signature > "$SYSTEM_DNS_SCOPE_FILE" || return 1
+    log WARN 'System-wide DNS scope is the work profile, but no work profile exists'
+    return 0
+  fi
   conflict=$(system_dns_active_conflict)
   if [ -n "$conflict" ]; then
     echo 'Another DNS redirect is active; disable the other DNS module before enabling system-wide DNS' >&2
@@ -295,8 +509,10 @@ system_dns_apply() {
   iptables -t nat -A "$SYSTEM_DNS_CHAIN" -m mark --mark 0x80000/0xff0000 -j RETURN || { system_dns_remove_all; return 1; }
   iptables -t nat -A "$SYSTEM_DNS_CHAIN" -d 127.0.0.0/8 -j RETURN || { system_dns_remove_all; return 1; }
   iptables -t nat -A "$SYSTEM_DNS_CHAIN" -d "$SYSTEM_DNS_TARGET4" -j RETURN || { system_dns_remove_all; return 1; }
-  iptables -t nat -A "$SYSTEM_DNS_CHAIN" -p udp --dport 53 -j DNAT --to-destination "$SYSTEM_DNS_TARGET4:53" || { system_dns_remove_all; return 1; }
-  iptables -t nat -A "$SYSTEM_DNS_CHAIN" -p tcp --dport 53 -j DNAT --to-destination "$SYSTEM_DNS_TARGET4:53" || { system_dns_remove_all; return 1; }
+  system_dns_exclusions iptables nat "$SYSTEM_DNS_CHAIN" || { system_dns_remove_all; return 1; }
+  for protocol in udp tcp; do
+    system_dns_redirect iptables nat "$SYSTEM_DNS_CHAIN" "$protocol" -j DNAT --to-destination "$SYSTEM_DNS_TARGET4:53" || { system_dns_remove_all; return 1; }
+  done
   for protocol in udp tcp; do
     iptables -t nat -I OUTPUT 1 -p "$protocol" --dport 53 -j "$SYSTEM_DNS_CHAIN" || { system_dns_remove_all; return 1; }
   done
@@ -309,13 +525,17 @@ system_dns_apply() {
     log WARN 'IPv6 DNS is not redirected'
   fi
   : > "$SYSTEM_DNS_MARK" || { system_dns_remove_all; return 1; }
+  # Cleanup reads the SNAT targets from the flag file; keep it current when a
+  # changed resolver is re-applied (enable writes it itself after this).
+  if system_dns_enabled; then system_dns_desired > "$SYSTEM_DNS_FLAG" || { system_dns_remove_all; return 1; }; fi
+  system_dns_signature > "$SYSTEM_DNS_SCOPE_FILE" || { system_dns_remove_all; return 1; }
 }
 
 system_dns_sync() {
   if system_dns_enabled; then
     if daemon_running; then
       system_dns_discover || { log WARN 'System-wide DNS could not read the tailnet configuration'; return 1; }
-      system_dns_applied || system_dns_apply || { log WARN 'System-wide DNS could not be applied'; return 1; }
+      system_dns_current || system_dns_apply || { log WARN 'System-wide DNS could not be applied'; return 1; }
     else
       system_dns_remove_quiet
     fi

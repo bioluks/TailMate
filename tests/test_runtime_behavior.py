@@ -34,7 +34,7 @@ class RuntimeHarness(unittest.TestCase):
             shutil.copy(ROOT / 'scripts' / name, self.bundle / 'scripts' / name)
         (self.bundle / 'module.prop').write_text('version=2.0.0-beta.1\nversionCode=20000001\n')
         (self.mod / 'module.prop').write_text('version=2.0.0-beta.1\n')
-        for name in ['tailscale', 'tailscaled', 'ip', 'nc', 'settings', 'getprop']:
+        for name in ['tailscale', 'tailscaled', 'ip', 'nc', 'settings', 'getprop', 'cmd', 'am', 'dumpsys']:
             shutil.copy(ROOT / 'tests/runtime/fake_runtime.py', self.bin / name)
             (self.bin / name).chmod(0o755)
         (self.state / 'config').mkdir(parents=True)
@@ -538,6 +538,24 @@ class RuntimeBehaviorTests(RuntimeHarness):
         self.assertEqual(self.status()['components']['dataPlane'], 'stopped')
         self.write_status(Health=['Fixture upstream warning'])
         self.assertIn('Fixture upstream warning', json.dumps(self.status()))
+
+    def test_peer_routes_are_checked_in_one_batch(self):
+        self.env['TM_CLI_TIMEOUT'] = '3'
+        self.write_status(Peer={'a': {'TailscaleIPs': ['100.100.1.2']},
+                                'b': {'TailscaleIPs': ['100.100.1.3', 'fd7a::3']}})
+        (self.root / 'routes').write_text('100.100.1.2 dev tailscale0 table 52 src 100.100.1.1\n'
+                                          '100.100.1.3 dev tailscale0 table 52 src 100.100.1.1\n'
+                                          'unicast fd7a::3 dev tailscale0 table 52 src fd7a::1\n')
+        self.start()
+        (self.root / 'ip-calls').write_text('')
+        self.assertEqual('running', self.status()['components']['dataPlane'])
+        calls = [line for line in (self.root / 'ip-calls').read_text().splitlines() if 'route' in line or 'batch' in line]
+        self.assertEqual(['-force -batch -'], calls)
+        (self.root / 'routes').write_text('100.100.1.2 dev tailscale0 table 52 src 100.100.1.1\n'
+                                          '100.100.1.3 via 192.0.2.1 dev foreign0\n')
+        status = self.status()
+        self.assertEqual('stopped', status['components']['dataPlane'])
+        self.assertIn('native-route-missing', {item['code'] for item in status['diagnostics']})
 
     def test_needs_login_is_not_daemon_crash_or_peer_route_requirement(self):
         self.write_status(backend='NeedsLogin')

@@ -62,6 +62,17 @@ if name == 'tailscaled':
     sock.listen()
     serve(sock)
 elif name == 'tailscale':
+    if 'watch-ipn' in args:
+        # Long-lived bus watcher: recorded apart so idle checks stay exact.
+        with (root / 'watch-calls').open('a') as stream:
+            stream.write(json.dumps(args) + '\n')
+        fixture = root / 'watch-ipn.txt'
+        if fixture.exists():
+            sys.stdout.write(fixture.read_text())
+            sys.stdout.flush()
+        if (root / 'watch-ipn-exit').exists():
+            sys.exit(0)
+        serve(None)
     if not any(command in args for command in ('web', 'version')):
         with (root / 'cli-calls').open('a') as stream:
             stream.write(json.dumps(args) + '\n')
@@ -159,6 +170,23 @@ elif name == 'ip':
         sys.exit(0 if (root / 'link').exists() else 1)
     if 'address' in args or 'addr' in args:
         print((root / 'addresses').read_text())
+    elif '-batch' in args:
+        # ip -force -batch -: one `route get ADDRESS` request per stdin line.
+        routes = (root / 'routes').read_text().splitlines()
+        failed = False
+        for request in sys.stdin.read().splitlines():
+            words = request.split()
+            if words[:2] != ['route', 'get'] or len(words) < 3:
+                failed = True
+                continue
+            # Answers may carry a route type first ("unicast fd7a::3 dev ...").
+            matches = [line for line in routes if words[2] in line.split()[:2]]
+            if not matches:
+                print('RTNETLINK answers: Network is unreachable', file=sys.stderr)
+                failed = True
+            for line in matches:
+                print(line)
+        sys.exit(1 if failed and '-force' in args else 0)
     elif 'route' in args:
         if 'mark' in args and (root / 'marked-route-fail').exists():
             print('RTNETLINK answers: Network is unreachable', file=sys.stderr)
@@ -185,3 +213,24 @@ elif name == 'getprop':
         print('36' if (root / 'android-runtime').exists() else '')
     else:
         print('fixture-product')
+elif name == 'cmd':
+    # cmd user list -v; fixture "work-profile" adds a managed profile user 10.
+    if args[:3] != ['user', 'list', '-v']:
+        sys.exit(2)
+    users = ['0: id=0, user-type=android.os.usertype.full.SYSTEM, name=Owner, '
+             'flags=ADMIN|FULL|INITIALIZED|MAIN|PRIMARY|SYSTEM (running)']
+    if (root / 'work-profile').exists():
+        users.append('1: id=10, user-type=android.os.usertype.profile.MANAGED, name=Work profile, '
+                     'type=profile.MANAGED, flags=INITIALIZED|MANAGED_PROFILE|PROFILE (running)')
+    print(f'{len(users)} users:\n')
+    print('\n'.join(users))
+elif name == 'am':
+    with (root / 'am-calls').open('a') as stream:
+        stream.write(json.dumps(args) + '\n')
+elif name == 'dumpsys':
+    # Default network 100: fixture "cellular" makes it MOBILE, otherwise WIFI.
+    kind = 'MOBILE[LTE]' if (root / 'cellular').exists() else 'WIFI'
+    print('Active default network: 100')
+    print('Current Networks:')
+    print('  NetworkAgentInfo{network{101}  handle{437} ni{WIFI CONNECTED extra: } score{60}}')
+    print('  NetworkAgentInfo{network{100}  handle{433} ni{' + kind + ' CONNECTED extra: } score{50}}')

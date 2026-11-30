@@ -120,6 +120,25 @@ END {
         if(!id || value[id]=="\"\"") { print "\"\""; exit }
         if(type[id]!="string" || value[id] !~ /^"https?:\/\//) fail()
         print value[id]
+    } else if(action=="status-facts") {
+        # One parse for status-json: B backend, I own IP, P peer IP, H health line.
+        id=member(root,"BackendState"); if(type[id]!="string") fail()
+        print "B " substr(value[id],2,length(value[id])-2)
+        id=member(root,"TailscaleIPs")
+        if(type[id]=="[") for(i=first[id];i;i=nextnode[i]) {
+            s=substr(value[i],2,length(value[i])-2)
+            if(type[i]=="string" && s ~ /^[0-9a-fA-F:.]+$/) print "I " s
+        }
+        peers=member(root,"Peer")
+        for(peer=first[peers];peer;peer=nextnode[peer]) {
+            id=member(peer,"TailscaleIPs")
+            if(type[id]=="[") for(i=first[id];i;i=nextnode[i]) {
+                s=substr(value[i],2,length(value[i])-2)
+                if(type[i]=="string" && s ~ /^[0-9a-fA-F:.]+$/) print "P " s
+            }
+        }
+        id=member(root,"Health")
+        for(i=first[id];i;i=nextnode[i]) if(type[i]=="string") print "H " clean(value[i])
     } else if(action=="ips") ips(member(root,"TailscaleIPs"))
     else if(action=="peer-ips") {
         peers=member(root,"Peer")

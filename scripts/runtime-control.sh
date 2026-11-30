@@ -70,7 +70,7 @@ tm_dispatch() {
       rm -f "$TS_DIR/migration-awaiting-enable"
       tm_runtime "$(tm_current)" "$1"
       ;;
-  stop|disable|status|status-json|logs|diagnostics|web-restart|login-server|taildrop-save-dir|enable-dns|disable-dns|toggle-dns|enable-system-dns|disable-system-dns|private-dns-off)
+  stop|disable|status|status-json|logs|diagnostics|web-restart|login-server|taildrop-save-dir|enable-dns|disable-dns|toggle-dns|enable-system-dns|disable-system-dns|private-dns-off|set-advanced)
       selected=$(tm_current) || return 1
       [ -n "$selected" ] || selected=$BUNDLE_DIR
       tm_runtime "$selected" "$1"
@@ -84,7 +84,7 @@ tm_dispatch() {
 # current immutable generation, then replace this shell so cancellation reaches
 # the official transfer process and no controller lock spans a network send.
 case "$1" in
-  taildrop-targets|taildrop-send)
+  taildrop-targets|taildrop-send|taildrop-incoming|taildrop-cancel)
     selected=$(tm_current) || exit 1
     [ -n "$selected" ] || selected=$BUNDLE_DIR
     BUNDLE_DIR=$selected
@@ -99,5 +99,9 @@ esac
 tm_leave_app_cgroup
 with_control_lock tm_dispatch "$1"
 result=$?
-sh "$BUNDLE_DIR/scripts/status-summary.sh" >/dev/null 2>&1 || true
+# Reads change nothing the summary shows; the supervisor refreshes it anyway.
+case "$1" in
+  status|status-json|logs|diagnostics|migration-status|engine-status) ;;
+  *) sh "$BUNDLE_DIR/scripts/status-summary.sh" >/dev/null 2>&1 || true ;;
+esac
 exit "$result"

@@ -54,6 +54,9 @@ reconcile() {
   if ! web_running; then "$TM_SHELL" "$WEB_SCRIPT" start 9>&9 || log WARN 'Official web panel recovery failed'; fi
   if ! taildrop_health; then
     "$TM_SHELL" "$TAILDROP_SCRIPT" start 9>&9 || return 1
+  elif ! incoming_running; then
+    # The watcher reconnects by restarting; it exits whenever its stream ends.
+    "$TM_SHELL" "$TAILDROP_SCRIPT" start 9>&9 || log WARN 'Incoming Taildrop watcher recovery failed'
   fi
   return 11
 }
@@ -61,7 +64,7 @@ reconcile() {
 # Re-check under the lock; the enabled/applied state may have changed meanwhile.
 system_dns_maintain() {
   system_dns_enabled || return 0
-  system_dns_applied || system_dns_sync
+  system_dns_current || system_dns_sync
 }
 
 backoff=1

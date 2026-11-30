@@ -28,6 +28,10 @@ DAEMON_PID="$RUN_DIR/tailscaled.pid"
 WEB_PID="$RUN_DIR/web.pid"
 TUNNEL_PID="$RUN_DIR/tunnel.pid"
 TAILDROP_PID="$RUN_DIR/taildrop.pid"
+INCOMING_PID="$RUN_DIR/incoming.pid"
+# Advanced settings live apart from module.conf: older runtimes reject unknown
+# module.conf keys, which would break a rollback.
+ADVANCED_FILE="$CONFIG_DIR/advanced.conf"
 TM_SHELL=${TM_SHELL:-/system/bin/sh}
 # Root managers ship BusyBox in different places (KernelSU, APatch, Magisk).
 # An explicit TM_BUSYBOX always wins; none found keeps the toybox fallback.
@@ -166,6 +170,37 @@ load_config() {
     export TS_FORCE_LINUX_BIND_TO_DEVICE=true
   fi
   return 0
+}
+
+# Advanced settings: key=value lines; unknown keys or values fall back to the
+# defaults so a newer or damaged file can never break the runtime.
+load_advanced() {
+  local line key value
+  ADVANCED_DNS_SCOPE=all
+  ADVANCED_DNS_VPN=skip
+  ADVANCED_TAILDROP_MOBILE=allow
+  [ -f "$ADVANCED_FILE" ] && [ ! -L "$ADVANCED_FILE" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    key=${line%%=*}
+    value=${line#*=}
+    [ "$key" != "$line" ] || continue
+    advanced_valid "$key" "$value" || continue
+    case "$key" in
+      dnsScope) ADVANCED_DNS_SCOPE=$value ;;
+      dnsVpn) ADVANCED_DNS_VPN=$value ;;
+      taildropMobile) ADVANCED_TAILDROP_MOBILE=$value ;;
+    esac
+  done < "$ADVANCED_FILE"
+  return 0
+}
+
+advanced_valid() {
+  case "$1=$2" in
+    dnsScope=all | dnsScope=personal | dnsScope=work) return 0 ;;
+    dnsVpn=skip | dnsVpn=redirect) return 0 ;;
+    taildropMobile=allow | taildropMobile=refuse) return 0 ;;
+  esac
+  return 1
 }
 
 redact() { awk_command -f "$SCRIPT_DIR/log-filter.awk"; }
@@ -320,6 +355,12 @@ launch_logged() {
       export LC_ALL
       set -- -v taildrop_notify=1 -f "$SCRIPT_DIR/taildrop-filter.awk"
       [ ! -x "$TM_BUSYBOX" ] || set -- "$@" -v "taildrop_busybox=$TM_BUSYBOX"
+    elif [ "$name" = incoming ]; then
+      LC_ALL=C
+      export LC_ALL
+      set -- -v mode=watch -v "incoming_shell=$TM_SHELL" -v "incoming_service=$SCRIPT_DIR/tailscale-service" \
+        -v "incoming_advanced=$ADVANCED_FILE" -f "$SCRIPT_DIR/taildrop-filter.awk" -f "$SCRIPT_DIR/taildrop-incoming.awk"
+      [ ! -x "$TM_BUSYBOX" ] || set -- "$@" -v "incoming_busybox=$TM_BUSYBOX"
     fi
     if [ -x "$TM_BUSYBOX" ]; then
       exec "$TM_BUSYBOX" awk "$@" -v destination="$LOG_DIR/$name.log" -f "$SCRIPT_DIR/log-filter.awk" < "$fifo"
@@ -341,6 +382,8 @@ stop_logger() {
 json_read() { awk_command -v action="$1" -f "$SCRIPT_DIR/json.awk"; }
 
 json_escape() {
+  # Plain text needs no escaping; skip the awk process (status-json calls this often).
+  case "$1" in *[\\\"[:cntrl:]]*) ;; *) printf '%s' "$1"; return 0 ;; esac
   # shellcheck disable=SC2016
   printf '%s' "$1" | awk_command 'BEGIN {ORS=""} {if (NR>1) printf "\\n"; gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,"\\r"); printf "%s",$0}'
 }
@@ -395,11 +438,30 @@ is_android_runtime() {
   case "$ANDROID_SDK" in '' | *[!0-9]*) return 1 ;; esac
 }
 
+# One json.awk pass over `status --json` for everything status-json needs.
+# Sets STATUS_BACKEND, STATUS_OWN_IPS, STATUS_PEER_IPS and STATUS_HEALTH.
+status_facts() {
+  local facts line newline='
+'
+  STATUS_BACKEND='' STATUS_OWN_IPS='' STATUS_PEER_IPS='' STATUS_HEALTH=''
+  facts=$(printf '%s' "$1" | json_read status-facts) || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      'B '*) STATUS_BACKEND=${line#B } ;;
+      'I '*) STATUS_OWN_IPS="$STATUS_OWN_IPS${STATUS_OWN_IPS:+ }${line#I }" ;;
+      'P '*) STATUS_PEER_IPS="$STATUS_PEER_IPS${STATUS_PEER_IPS:+ }${line#P }" ;;
+      'H '*) STATUS_HEALTH="$STATUS_HEALTH${STATUS_HEALTH:+$newline}${line#H }" ;;
+    esac
+  done <<EOF
+$facts
+EOF
+}
+
+# Callers run status_facts on the same status first.
 android_login_diagnostics() {
-  local status="$1" backend
+  local backend="$STATUS_BACKEND"
   [ "$MODE" = native ] || return 0
   is_android_runtime || return 0
-  backend=$(printf '%s' "$status" | json_read backend) || return 0
   case "$backend" in NeedsLogin | NeedsMachineAuth) ;; *) return 0 ;; esac
 
   if [ -f "$LOG_DIR/tailscaled.log" ] && tail -c 32768 "$LOG_DIR/tailscaled.log" 2>/dev/null |
@@ -411,9 +473,9 @@ android_login_diagnostics() {
 }
 
 native_health() {
-  local status="$1" backend addresses own_ips address peers peer route deadline
+  local backend="$STATUS_BACKEND" addresses own_ips="$STATUS_OWN_IPS" address peers="$STATUS_PEER_IPS" peer requests='' routes result
   DATA_PLANE=unknown
-  backend=$(printf '%s' "$status" | json_read backend) || return 1
+  [ -n "$backend" ] || return 1
   case "$backend" in
     NeedsLogin | NeedsMachineAuth | NoState | Starting | Stopped)
       diagnostic login-required info "Backend state: $backend"; return 1 ;;
@@ -427,28 +489,38 @@ native_health() {
   addresses=$(bounded 1 ip -o address show dev "$TUN_NAME" 2>/dev/null) || {
     DATA_PLANE=unknown; diagnostic native-address-query warning 'Native address query failed'; return 1;
   }
-  own_ips=$(printf '%s' "$status" | json_read ips)
   [ -n "$own_ips" ] || { diagnostic native-address-missing error 'Backend has no assigned Tailscale address'; return 1; }
+  # Fields are whitespace separated; "inet 100.64.0.2/32" or "inet6 fd7a::2/128".
+  addresses=" $(printf '%s' "$addresses" | tr '\t\n' '  ') "
   for address in $own_ips; do
     case "$address" in *[!0-9a-fA-F:.]*) return 1 ;; esac
-    # shellcheck disable=SC2016
-    printf '%s\n' "$addresses" | awk_command -v expected="$address" '{for(i=1;i<=NF;i++) if(index($i,expected "/")==1) found=1} END {exit !found}' || {
-      diagnostic native-address-missing error 'An assigned Tailscale address is missing from the native interface'; return 1;
-    }
+    case "$addresses" in *" $address/"*) ;; *)
+      diagnostic native-address-missing error 'An assigned Tailscale address is missing from the native interface'; return 1 ;;
+    esac
   done
-  peers=$(printf '%s' "$status" | json_read peer-ips)
-  deadline=$(($(date +%s) + TM_CLI_TIMEOUT))
   for peer in $peers; do
     case "$peer" in *[!0-9a-fA-F:.]* | '') continue ;; esac
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      DATA_PLANE=unknown; diagnostic native-route-timeout warning 'Peer route inspection exceeded its time budget'; return 1
-    fi
-    route=$(bounded 1 ip route get "$peer" 2>/dev/null) || route=
+    requests="$requests${requests:+ }$peer"
+  done
+  if [ -n "$requests" ]; then
+    # One iproute2 process answers every peer: `route get` lines on stdin;
+    # -force keeps going after a failed lookup. Its exit status only reports
+    # such failures, which the per-peer check below already catches.
+    # shellcheck disable=SC2086
+    routes=$(printf 'route get %s\n' $requests | bounded "$TM_CLI_TIMEOUT" ip -force -batch - 2>/dev/null)
+    result=$?
+    case "$result" in 124 | 137)
+      DATA_PLANE=unknown; diagnostic native-route-timeout warning 'Peer route inspection exceeded its time budget'; return 1 ;;
+    esac
+    # Each answer starts with the destination (after an optional route type
+    # such as "unicast"); every peer needs one via the native interface.
     # shellcheck disable=SC2016
-    printf '%s\n' "$route" | awk_command -v dev="$TUN_NAME" '{for(i=1;i<NF;i++) if($i=="dev" && $(i+1)==dev) found=1} END {exit !found}' || {
+    printf '%s\n' "$routes" | awk_command -v dev="$TUN_NAME" -v peers="$requests" '
+      { key = ($1 ~ /[.:]/) ? $1 : $2; for (i = 2; i < NF; i++) if ($i == "dev" && $(i + 1) == dev) ok[key] = 1 }
+      END { n = split(peers, list, " "); for (i = 1; i <= n; i++) if (!(list[i] in ok)) exit 1 }' || {
       diagnostic native-route-missing error 'A peer route does not resolve to the native Tailscale interface'; return 1;
     }
-  done
+  fi
   DATA_PLANE=running
 }
 

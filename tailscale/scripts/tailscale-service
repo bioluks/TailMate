@@ -114,6 +114,46 @@ taildrop_save_directory() (
   printf 'Taildrop folder saved: %s\n' "$directory"
 )
 
+# One key=value line on stdin. Advanced settings are kept in their own file:
+# module.conf keys unknown to an older runtime would break a rollback.
+advanced_save() (
+  local line extra key value source temporary written=0
+  IFS= read -r line || { echo 'A single key=value line is required' >&2; exit 2; }
+  if IFS= read -r extra || [ -n "$extra" ]; then echo 'Only one key=value line is allowed' >&2; exit 2; fi
+  key=${line%%=*}
+  value=${line#*=}
+  if [ "$key" = "$line" ] || ! advanced_valid "$key" "$value"; then
+    echo 'Unknown setting; use dnsScope=all|personal|work, dnsVpn=skip|redirect or taildropMobile=allow|refuse' >&2
+    exit 2
+  fi
+  [ ! -L "$ADVANCED_FILE" ] || { echo 'Refusing symbolic-link settings file' >&2; exit 1; }
+  temporary=$(mktemp "$CONFIG_DIR/.advanced.conf.XXXXXX") || exit 1
+  trap 'rm -f "$temporary"' EXIT HUP INT TERM
+  source=$ADVANCED_FILE
+  [ -f "$source" ] || source=/dev/null
+  # Keep only valid lines for other keys, then append the new value.
+  while IFS= read -r extra || [ -n "$extra" ]; do
+    case "$extra" in "$key="*) continue ;; esac
+    advanced_valid "${extra%%=*}" "${extra#*=}" && [ "${extra%%=*}" != "$extra" ] || continue
+    printf '%s\n' "$extra"
+  done < "$source" > "$temporary" || exit 1
+  printf '%s=%s\n' "$key" "$value" >> "$temporary" || exit 1
+  chmod 0600 "$temporary" && mv -f "$temporary" "$ADVANCED_FILE" || exit 1
+  trap - EXIT HUP INT TERM
+  case "$key" in
+    dnsScope | dnsVpn)
+      # Re-apply right away so the new scope or VPN handling takes effect.
+      if system_dns_enabled && system_dns_owned && daemon_running; then
+        if ! system_dns_apply; then
+          log WARN 'Advanced setting saved, but system-wide DNS could not be re-applied'
+          echo 'Saved; system-wide DNS could not be re-applied. Inspect Logs.'
+          exit 0
+        fi
+      fi ;;
+  esac
+  echo 'Saved'
+)
+
 version_of() { sed -n 's/^version=//p' "$1/module.prop" 2>/dev/null | head -n 1; }
 version_json() {
   local version
@@ -123,7 +163,8 @@ version_json() {
 
 status_json() {
   local enabled=true supervisor=stopped daemon=stopped web=stopped lifecycle=stopped config_ok=1 receiver=stopped
-  local tailscale_status=null tailscale_prefs=null module_version engine_version backend warning health saved android_dns_write_blocked=0
+  local tailscale_status=null tailscale_prefs=null module_version engine_version warning health saved android_dns_write_blocked=0
+  local scratch status_job prefs_job users_job private_job version_job dns_job='' rules_job='' sd_enabled=false sd_applied=false sd_rules=0 private_mode vpn target private_resolver=false work_profile=false
   DIAGNOSTICS=
   DATA_PLANE=stopped
   load_config || { config_ok=0; diagnostic config-invalid error "$CONFIG_ERROR"; }
@@ -138,19 +179,44 @@ status_json() {
   elif [ -f "$TAILDROP_PID" ] && ! record_process_gone "$TAILDROP_PID"; then receiver=unknown
   fi
   if [ -n "$TAILDROP_CONFIG_ERROR" ]; then diagnostic taildrop-config-invalid warning "$TAILDROP_CONFIG_ERROR"; fi
+  system_dns_enabled && sd_enabled=true
+  load_advanced
+  # Independent slow queries run concurrently; each one stays bounded.
+  { [ -d "$RUN_DIR" ] || ensure_dirs; } && scratch=$(mktemp -d "$RUN_DIR/status.XXXXXX") || return 1
+  system_dns_work_users > "$scratch/users" 2>/dev/null &
+  users_job=$!
+  system_dns_private_mode > "$scratch/private" 2>/dev/null &
+  private_job=$!
+  bounded "$TM_CLI_TIMEOUT" "$TAILSCALE_BIN" version > "$scratch/version" 2>/dev/null &
+  version_job=$!
+  if [ "$sd_enabled" = true ]; then
+    system_dns_rules_present &
+    rules_job=$!
+  fi
   if [ "$daemon" = running ]; then
-    if ! tailscale_status=$(cli_json status status --json); then
+    cli_json status status --json > "$scratch/status" 2>/dev/null &
+    status_job=$!
+    cli_json prefs debug prefs > "$scratch/prefs" 2>/dev/null &
+    prefs_job=$!
+    (ulimit -f 1024; system_dns_cli dns status --json > "$scratch/dns" 2>/dev/null) &
+    dns_job=$!
+    if ! wait "$status_job" || ! tailscale_status=$(cat "$scratch/status") || [ -z "$tailscale_status" ]; then
       tailscale_status=null
       diagnostic api-unavailable error 'Tailscale status timed out, failed, or contained malformed JSON'
     fi
-    if ! tailscale_prefs=$(cli_json prefs debug prefs); then
+    if ! wait "$prefs_job" || ! tailscale_prefs=$(cat "$scratch/prefs") || [ -z "$tailscale_prefs" ]; then
       tailscale_prefs=null
       diagnostic prefs-unavailable warning 'Tailscale preferences timed out, failed, or contained malformed JSON'
     fi
+    STATUS_BACKEND='' STATUS_OWN_IPS='' STATUS_PEER_IPS='' STATUS_HEALTH=''
+    if [ "$tailscale_status" != null ] && ! status_facts "$tailscale_status"; then
+      tailscale_status=null
+      diagnostic api-unavailable error 'Tailscale status timed out, failed, or contained malformed JSON'
+    fi
     if [ "$tailscale_status" != null ] && [ "$config_ok" = 1 ]; then
       data_plane_health "$tailscale_status" || true
-      android_login_diagnostics "$tailscale_status"
-      health=$(printf '%s' "$tailscale_status" | json_read health)
+      android_login_diagnostics
+      health=$STATUS_HEALTH
       if [ -n "$health" ]; then
         filtered=
         while IFS= read -r line; do
@@ -180,28 +246,52 @@ EOF
       done
     fi
   fi
-    if system_dns_enabled; then
-      if system_dns_applied; then
-        diagnostic system-dns-active info 'All app DNS queries use the Tailscale resolver'
-        [ -z "$(system_dns_other_module)" ] || diagnostic system-dns-other-module warning \
-          'Another DNS redirect is configured on this device' "$(system_dns_other_module_report)"
-        if [ "$(system_dns_private_mode)" = hostname ]; then
-          diagnostic private-dns-strict warning \
-            "Android Private DNS is set to $(system_dns_private_host); it bypasses system-wide DNS"
-        fi
-      else
-        diagnostic system-dns-inactive warning 'System-wide DNS is enabled but not applied; the daemon must be running'
+  # The resolver comes from dns status; node addresses from status TailscaleIPs.
+  if [ -n "$dns_job" ] && wait "$dns_job"; then
+    system_dns_discover_from "$(cat "$scratch/dns")" "$STATUS_OWN_IPS" || true
+  fi
+  wait "$users_job" || true
+  system_dns_users_from "$(cat "$scratch/users" 2>/dev/null)"
+  [ -z "$SYSTEM_DNS_USERS" ] || work_profile=true
+  wait "$private_job" || true
+  private_mode=$(cat "$scratch/private" 2>/dev/null)
+  [ -n "$private_mode" ] || private_mode=opportunistic
+  if [ -n "$rules_job" ] && wait "$rules_job"; then sd_rules=1; fi
+  target=${SYSTEM_DNS_TARGET4:-}
+  ! system_dns_private_address "$target" || private_resolver=true
+  vpn=$(system_dns_vpn_interface) || vpn=
+  if [ "$sd_enabled" = true ]; then
+    system_dns_scope_ready
+    if [ "$sd_rules" = 1 ] && system_dns_state_ok; then
+      sd_applied=true
+      diagnostic system-dns-active info 'All app DNS queries use the Tailscale resolver'
+      [ -z "$(system_dns_other_module)" ] || diagnostic system-dns-other-module warning \
+        'Another DNS redirect is configured on this device' "$(system_dns_other_module_report)"
+      if [ "$private_mode" = hostname ]; then
+        diagnostic private-dns-strict warning \
+          "Android Private DNS is set to $(system_dns_private_host); it bypasses system-wide DNS"
       fi
-    elif [ "$android_dns_write_blocked" = 1 ]; then
-      diagnostic android-system-dns info 'Android keeps its own system DNS; enable system-wide DNS to route app queries through Tailscale'
+      if [ -n "$vpn" ] && [ "$SYSTEM_DNS_VPN_MODE" = skip ]; then
+        diagnostic system-dns-vpn info \
+          "VPN $vpn is active; apps inside it keep that VPN's DNS. Tailnet names resolve there only when that VPN's DNS server is the tailnet resolver"
+      elif [ -n "$vpn" ] && [ "$private_resolver" = true ]; then
+        diagnostic system-dns-vpn-redirect warning \
+          "VPN $vpn is active and DNS inside it is redirected to the private resolver $target; lookups from that VPN can fail"
+      fi
+    elif [ "$SYSTEM_DNS_RULES" = 0 ] && [ "$SYSTEM_DNS_SCOPE" = work ]; then
+      diagnostic system-dns-no-work-profile warning 'System-wide DNS is limited to the work profile, but this device has no work profile'
+    else
+      diagnostic system-dns-inactive warning 'System-wide DNS is enabled but not applied; the daemon must be running'
     fi
+  elif [ "$android_dns_write_blocked" = 1 ]; then
+    diagnostic android-system-dns info 'Android keeps its own system DNS; enable system-wide DNS to route app queries through Tailscale'
+  fi
   saved=$(sed -n '1p' "$RUN_DIR/lifecycle" 2>/dev/null)
   if [ "$enabled" = false ]; then lifecycle=disabled
   elif migration_required; then lifecycle=migration-required; diagnostic migration-required warning 'Legacy identity requires explicit migration'
   elif [ "$config_ok" = 0 ] || [ ! -x "$TAILSCALED_BIN" ]; then lifecycle=failed
   elif [ "$daemon" = running ]; then
     lifecycle=running
-    backend=$(printf '%s' "$tailscale_status" | json_read backend 2>/dev/null)
     if [ "$supervisor" != running ] || [ "$web" != running ] || [ "$DATA_PLANE" != running ] || [ -n "$health" ]; then lifecycle=degraded; fi
     [ "$web" = running ] || diagnostic web-unavailable warning 'Official loopback web panel is not ready'
     [ "$supervisor" = running ] || diagnostic supervisor-unavailable warning 'Runtime supervision is not running'
@@ -218,7 +308,9 @@ EOF
   if [ -f "$RUN_DIR/recovery-failure" ]; then diagnostic recovery-backoff warning 'Owned process recovery is retrying with bounded backoff'; fi
   [ -x "$TAILSCALED_BIN" ] || diagnostic bundle-missing error 'Runtime daemon executable is missing'
   module_version=$(version_of "$BUNDLE_DIR")
-  engine_version=$(bounded "$TM_CLI_TIMEOUT" "$TAILSCALE_BIN" version 2>/dev/null | head -n 1 | redact)
+  wait "$version_job" || true
+  engine_version=$(head -n 1 "$scratch/version" 2>/dev/null | redact)
+  rm -rf "$scratch"
   printf '{"schemaVersion":2,"enabled":%s,"mode":"%s","lifecycle":"%s",' "$enabled" "$MODE" "$lifecycle"
   printf '"webListen":"%s",' "$(json_escape "$WEB_LISTEN")"
   printf '"moduleVersion":"%s","tailscaleVersion":"%s",' "$(json_escape "$module_version")" "$(json_escape "$engine_version")"
@@ -227,15 +319,18 @@ EOF
   printf '"runtime":{"activeVersion":'; version_json "$BUNDLE_DIR"
   printf ',"stagedVersion":'; version_json "$TM_STAGED_DIR"
   printf ',"previousVersion":'; version_json "$TS_DIR/previous"
-  if system_dns_enabled; then sd_enabled=true; else sd_enabled=false; fi
-  if system_dns_applied; then sd_applied=true; else sd_applied=false; fi
-  printf '},"systemDns":{"enabled":%s,"applied":%s,"privateDns":"%s"},' "$sd_enabled" "$sd_applied" "$(system_dns_private_mode)"
+  printf '},"advanced":{"dnsScope":"%s","dnsVpn":"%s","taildropMobile":"%s","workProfile":%s}' \
+    "$ADVANCED_DNS_SCOPE" "$ADVANCED_DNS_VPN" "$ADVANCED_TAILDROP_MOBILE" "$work_profile"
+  printf ',"systemDns":{"enabled":%s,"applied":%s,"privateDns":"%s","target":' "$sd_enabled" "$sd_applied" "$private_mode"
+  if [ -n "$target" ]; then printf '"%s"' "$target"; else printf 'null'; fi
+  printf ',"privateResolver":%s,"vpn":' "$private_resolver"
+  if [ -n "$vpn" ]; then printf '"%s"},' "$vpn"; else printf 'null},'; fi
   printf '"tailscale":%s,"prefs":%s,"diagnostics":[%s]}\n' "$tailscale_status" "$tailscale_prefs" "$DIAGNOSTICS"
 }
 
 runtime_logs() {
   local file
-  for file in "$LOG_DIR/supervisor.log" "$LOG_DIR/tailscaled.log" "$LOG_DIR/web.log" "$LOG_DIR/tunnel.log" "$LOG_DIR/taildrop.log"; do
+  for file in "$LOG_DIR/supervisor.log" "$LOG_DIR/tailscaled.log" "$LOG_DIR/web.log" "$LOG_DIR/tunnel.log" "$LOG_DIR/taildrop.log" "$LOG_DIR/incoming.log"; do
     [ -f "$file" ] || continue
     printf '=== %s ===\n' "${file##*/}"
     tail -c 32768 "$file" | tail -n 100 | redact
@@ -327,5 +422,8 @@ case "$1" in
   taildrop-save-dir) with_control_lock taildrop_save_directory ;;
   taildrop-targets) exec 9>&- 8>&-; unset TM_LOCK_HELD; taildrop_targets ;;
   taildrop-send) exec 9>&- 8>&-; unset TM_LOCK_HELD; taildrop_send ;;
-  *) echo 'usage: tailscale-service {enable|disable|toggle|start|stop|restart|status|status-json|logs|web-restart|diagnostics|login-server|enable-dns|disable-dns|toggle-dns|enable-system-dns|disable-system-dns|private-dns-off|taildrop-save-dir|taildrop-targets|taildrop-send}' >&2; exit 2 ;;
+  taildrop-incoming) exec 9>&- 8>&-; unset TM_LOCK_HELD; taildrop_incoming ;;
+  taildrop-cancel) exec 9>&- 8>&-; unset TM_LOCK_HELD; taildrop_cancel ;;
+  set-advanced) with_control_lock advanced_save ;;
+  *) echo 'usage: tailscale-service {enable|disable|toggle|start|stop|restart|status|status-json|logs|web-restart|diagnostics|login-server|enable-dns|disable-dns|toggle-dns|enable-system-dns|disable-system-dns|private-dns-off|set-advanced|taildrop-save-dir|taildrop-targets|taildrop-send|taildrop-incoming|taildrop-cancel}' >&2; exit 2 ;;
 esac

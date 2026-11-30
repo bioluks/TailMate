@@ -239,3 +239,83 @@ taildrop_send() {
   unset TM_LOCK_HELD
   exec "$TAILSCALE_BIN" --socket="$SOCKET_FILE" file cp "--name=$filename" - "$target:"
 }
+
+# Incoming transfers (patched engine): `debug watch-ipn` reports IncomingFiles
+# about once per second while bytes arrive. --peer-patches=false identifies
+# the background watcher's process record.
+TAILDROP_WATCH_ARG=--peer-patches=false
+
+incoming_running() { owned_alive "$INCOMING_PID" "$TAILSCALE_BIN" "$TAILDROP_WATCH_ARG"; }
+
+incoming_stop() {
+  stop_owned "$INCOMING_PID" "$TAILSCALE_BIN" "$TAILDROP_WATCH_ARG" || return 1
+  stop_logger incoming
+}
+
+# Background watcher: wakes the companion for each incoming file and applies
+# the mobile-data refusal. It exits with the daemon; recovery restarts it.
+incoming_start() {
+  incoming_running && return 0
+  daemon_running || return 1
+  launch_logged incoming "$INCOMING_PID" "$TAILSCALE_BIN" "$TAILDROP_WATCH_ARG" \
+    "$TAILSCALE_BIN" --socket="$SOCKET_FILE" debug watch-ipn --peer-changes=false "$TAILDROP_WATCH_ARG"
+}
+
+# Companion progress stream (see taildrop-incoming.awk for the line format).
+# The companion owns this process; it ends after the transfers do, or when the
+# reader goes away and the next snapshot hits a closed pipe.
+taildrop_incoming() {
+  local fifo cli watchdog parser status shell=$$
+  LC_ALL=C
+  export LC_ALL
+  taildrop_sender_ready || return 1
+  fifo="$RUN_DIR/incoming-stream.$$"
+  rm -f "$fifo"
+  mkfifo -m 0600 "$fifo" || return 1
+  "$TAILSCALE_BIN" --socket="$SOCKET_FILE" debug watch-ipn --peer-changes=false --peer-patches=false \
+    > "$fifo" 2>/dev/null </dev/null &
+  cli=$!
+  # An idle watch-ipn never writes, so it would outlive a killed reader.
+  (while kill -0 "$shell" 2>/dev/null; do sleep 5; done; kill "$cli" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+  watchdog=$!
+  awk_command -v mode=stream -f "$SCRIPT_DIR/taildrop-filter.awk" -f "$SCRIPT_DIR/taildrop-incoming.awk" < "$fifo" &
+  parser=$!
+  # A background parser keeps `wait` interruptible, so TERM stops all three.
+  # shellcheck disable=SC2064
+  trap "kill $cli $watchdog $parser 2>/dev/null; rm -f '$fifo'; exit 143" HUP INT TERM PIPE
+  wait "$parser"
+  status=$?
+  trap - HUP INT TERM PIPE
+  kill "$cli" "$watchdog" 2>/dev/null
+  rm -f "$fifo"
+  wait "$cli" 2>/dev/null
+  return "$status"
+}
+
+# Cancel an incoming transfer: delete its private-inbox partial
+# ($TS_DIR/files/<dir>/<name>.<id>.partial); the patched daemon then aborts the
+# copy. Only regular files directly inside real per-client directories match.
+taildrop_cancel() {
+  local name extra inbox="$TS_DIR/files" dir file id removed=1
+  LC_ALL=C
+  export LC_ALL
+  IFS= read -r name || { echo 'A single file name line is required' >&2; return 2; }
+  if IFS= read -r extra || [ -n "$extra" ]; then echo 'Only one file name is allowed' >&2; return 2; fi
+  printf '%s\n' "$name" | awk_command -v action=validate-filename -f "$SCRIPT_DIR/taildrop-filter.awk" || {
+    echo 'File name must be a UTF-8 basename without path separators or control characters' >&2; return 2;
+  }
+  [ -d "$inbox" ] && [ ! -L "$inbox" ] || return 1
+  for dir in "$inbox"/*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    for file in "$dir/$name".*.partial; do
+      [ -f "$file" ] && [ ! -L "$file" ] || continue
+      # The client id has no dots, so "a" never matches "a.txt.<id>.partial".
+      id=${file#"$dir/$name."}
+      id=${id%.partial}
+      case "$id" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+      rm -f -- "$file" && removed=0
+    done
+  done
+  [ "$removed" = 0 ] && log INFO 'Incoming Taildrop transfer cancelled'
+  return "$removed"
+}

@@ -106,7 +106,7 @@ daemon_start() {
             sleep 1
             system_dns_sync && break
           done
-          system_dns_applied || log WARN 'System-wide DNS is not applied yet; retrying in the background'
+          system_dns_current || log WARN 'System-wide DNS is not applied yet; retrying in the background'
         fi
         return 0
       fi
