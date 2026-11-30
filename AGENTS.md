@@ -20,7 +20,7 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
 |---|---|
 | `module.prop`, `update.json`, `update-kernelsu.json` (bridge), `CHANGELOG.txt` | Version + public update feed |
 | `files/` | Build outputs (ignored): engines `tailscale*-{arm,arm64}`, `VERSION.txt`, `engine-build.json`, `manifest.sha256`. Committed: hev tunnel binaries (pinned upstream assets) |
-| `engine/` | `patches/` (two patches over pristine upstream: `0001-old-kernel-netlink`, `0002-android-dns`), `engine-build.json` (lock), `hev-socks5-tunnel.sha256` |
+| `engine/` | `patches/` (three patches over pristine upstream: `0001-old-kernel-netlink`, `0002-android-dns`, `0003-taildrop-incoming-progress`), `engine-build.json` (lock), `hev-socks5-tunnel.sha256` |
 | `scripts/` | Installer/runtime control: `build_engine.py`, `build_release.py`, `runtime-control.sh`, `verify-package.py` |
 | `tailscale/scripts/` | Runtime: `tailscale-service` (commands/status), `tailscale-daemon`, `tailscale-supervisor`, `system-dns.sh` (opt-in DNS takeover), `common.sh`, `json.awk` |
 | `webroot-src/` + `webroot/` | Module WebUI (TypeScript/vitest/Playwright); `webroot/assets/app.js` is **committed build output** |
@@ -31,7 +31,7 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
 ## Hard invariants
 
 ### Versioning
-- `versionCode` is a **single monotonic integer** (current `40000100`). Managers
+- `versionCode` is a **single monotonic integer** (current `40100000`). Managers
   order updates by it; `tm_activate` rejects an equal-or-lower code with
   different bundle bytes. Every build iteration on a device consumes a code.
 - `version=` embeds the engine: `X.Y.Z_tailscaleA.B.C`. `+` is rejected by
@@ -83,6 +83,10 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
 - `status-json` is a public contract consumed by the WebUI (`model.ts`) and the
   companion (`MainActivity`). It must stay valid JSON; unknown fields must be
   optional for older consumers.
+- The WebUI must call module commands through `ksu.spawn` (non-blocking);
+  `ksu.exec` runs synchronously on the WebView's JS thread in KernelSU(-Next),
+  freezing paints and taps for the whole command. `api.ts` falls back to exec
+  only when spawn is missing.
 
 ### System-wide DNS (`tailscale/scripts/system-dns.sh`) — the expensive lessons
 - **Opt-in, default off.** While never enabled, no netfilter command runs.
@@ -100,8 +104,14 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
   lines must not count — compare the address field).
 - Persist `target4 target6 node4 node6` in the flag file; re-apply on
   daemon start (retry ~3s) and from supervisor maintenance, remove on stop.
+  The applied scope signature (`dnsScope dnsVpn workUserIds`) lives in
+  `$TS_DIR/system-dns-scope`; never add fields to the flag file.
+- Advanced settings live in `$CONFIG_DIR/advanced.conf` (`set-advanced`), never
+  in `module.conf` (older runtimes reject unknown keys on rollback). Profile
+  scope matches `-m owner --uid-owner N*100000-N*100000+99999` (netd resolves
+  with the app's uid); VPN skip is `-o tun+`/`-o ipsec+ -j RETURN`.
 - Refuse when another active `--dport 53` redirect exists; warn when a dormant
-  foreign chain does (`TS_DNS_ENFORCE` etc. on the OnePlus).
+  foreign chain does.
 - Toybox quirks: `grep` needs `--` before patterns starting with `-`;
   `grep -E -- '--dport 53'`; toybox `awk` lacks gawk features (no `match()`
   arrays, keep regex conditions simple).
@@ -110,6 +120,10 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
 - The daemon cannot write Android's `/etc/resolv.conf`; that expected health
   line is filtered and reported as the info diagnostic `android-system-dns`.
   `dns-accepted` is informational, not a warning.
+- Incoming Taildrop: engine patch 0003 makes `PutFile` copy through the
+  progress writer (IPN bus `IncomingFiles` ~1/s) and abort when the `.partial`
+  disappears. Incoming transfers run in tailscaled's netstack: `ss -K` and
+  iptables cannot stop them; `taildrop-cancel` deletes the partial instead.
 
 ## Commands
 

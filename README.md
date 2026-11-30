@@ -32,13 +32,13 @@ base, the changes extend everyday use, not just installation or bug fixes:
 | --- | --- |
 | **Native Android companion** | Optional Android 8.0+ app with module status, enable/disable, restart, logs, native module settings matching the WebUI, and the full local panel in-app or in the browser. No idle app polling, boot service or second Tailscale connection. |
 | **Android file sharing** | Send one or multiple files from Files, Photos and other apps, or use the in-app document picker. A rounded device sheet keeps the source app visible behind a dimmed overlay. Tap to send immediately, or enable optional confirmation. Android 10+ Direct Share shortcuts expose eligible peers when Android chooses to show them. |
-| **Transfer feedback** | Cancellable background sends with per-file sent/total bytes, current KB/s or MB/s, and a separate finalizing state. Files stream from granted content URIs without whole-file cache copies. Optional receive notifications report completed saves. |
+| **Transfer feedback** | Cancellable background sends with per-file sent/total bytes, current KB/s or MB/s, and a separate finalizing state. Files stream from granted content URIs without whole-file cache copies. Incoming files show a progress notification with Cancel as soon as they start, even when the app is closed; completed saves are reported separately. Incoming files can optionally be refused automatically on mobile data. |
 | **Automatic Taildrop receiving** | Native-mode receiving into Downloads or a WebUI-selected shared-storage folder. One event-driven, supervised receiver; no periodic inbox scan. Duplicate names are preserved, failed saves remain queued, and folder changes restart only the receiver. Delivery works without the companion installed or running. |
 | **English and Chinese interfaces** | English by default in both the WebUI and companion, with remembered Simplified Chinese selection. The WebUI has a language selector; the app has a dedicated Settings page, including send-confirmation and receive-notification controls. |
 | **Integrated Headscale sign-in** | A custom control-server URL and explicit registration flow in the WebUI, with confirmation before switching servers. Uses upstream's existing Headscale support and retains other network preferences; no manual login command is needed for this flow. |
 | **Lower idle supervisor overhead** | Fewer external process/property lookups, time-bounded status probes, less frequent Manager metadata work and no unchanged-description rewrites. Process recovery remains active even before login. The measured reduction is in supervisor CPU, not a claimed battery-life improvement. |
-| **Live Tailscale DNS on/off switch** | Toggle Tailscale MagicDNS / CorpDNS acceptance directly in the WebUI Network section with one click, or via module commands (`enable-dns`, `disable-dns`, `toggle-dns`). Takes effect live without restarting the daemon or phone. |
-| **Opt-in system-wide DNS** | Redirects Android's port-53 queries to the Tailscale internal resolver so every app uses MagicDNS and the tailnet nameservers from the coordination server, without occupying the VPN slot. Off by default; owned netfilter chains are removed when the daemon stops or the module is removed. |
+| **Live Tailscale DNS on/off switch** | Toggle Tailscale MagicDNS / CorpDNS acceptance directly in the WebUI or companion with one click, or via module commands (`enable-dns`, `disable-dns`, `toggle-dns`). Takes effect live without restarting the daemon or phone. On its own this only affects Tailscale itself, because Android does not hand tailnet DNS to apps. |
+| **Opt-in system-wide DNS** | Redirects Android's port-53 queries to the Tailscale internal resolver so every app uses MagicDNS and the tailnet nameservers from the coordination server, without occupying the VPN slot. Off by default; owned netfilter chains are removed when the daemon stops or the module is removed. Advanced options limit it to the personal or the work profile, and leave the DNS of apps inside another VPN alone unless you choose to redirect it too. |
 | **Companion release integration** | A separately installable, release-signed APK alongside universal, ARM64 and ARM module ZIPs. Release gates check APK signing, reproducible unsigned APK bytes and the exact four-asset release set. |
 
 Usage and limits: [Taildrop](#taildrop-on-android),
@@ -209,6 +209,14 @@ If storage is unavailable, locked or full, files remain in the private inbox
 under `/data/adb/TailMate/files/` until they can be retrieved. The
 WebUI shows receiver availability; **Logs** includes the receiver's output.
 
+While a file arrives, the module wakes the companion (if installed) with a
+progress notification: name, received/total, percent and speed, plus **Cancel**.
+Cancel deletes the partial file and the patched engine aborts that transfer
+within about a second; the sender sees an error. The notification appears even
+when the app is closed. With **Module settings → Advanced → Cancel incoming files
+on mobile data**, transfers are refused automatically while the default network
+is cellular (checked when a file starts and about every 10 seconds).
+
 Choose a folder under `/sdcard/` or Android's `/storage/` shared storage, not a
 private system directory. If delivery fails, select a writable folder and inspect
 **Logs** before retrying. Do not run a second receiving CLI against the same
@@ -360,6 +368,18 @@ daemon stops, the feature is disabled, or the module is uninstalled, and nothing
 is touched while the feature is off. Other DNS modules are never modified; when
 one has its own port-53 chain, `system-dns-other-module` names the chain, the
 boot script or module creating it, its rules, and whether it is active.
+
+**Advanced** (WebUI and companion, also `set-advanced` with `key=value` on
+stdin) changes how the redirect applies. **DNS scope** limits it to the personal
+profile (`dnsScope=personal`, the work profile keeps Android's DNS) or to the
+work profile only (`dnsScope=work`); queries are matched by the Android user's
+uid range. **Redirect DNS inside other VPNs** is off by default
+(`dnsVpn=skip`): queries Android routes into another VPN (`tun*`, `ipsec*`) keep
+that VPN's DNS, so tailnet names resolve there only if that VPN's DNS server is
+your tailnet resolver. A tailnet resolver such as `100.64.0.6` is a private
+address, so a VPN app must let you set a custom DNS server for that to work;
+redirecting anyway (`dnsVpn=redirect`) usually breaks lookups inside the VPN.
+These options can conflict with firewalls or scripts that change the same rules.
 
 Fresh identities initialize a hostname from the Android device name, falling
 back to product/model, and begin with DNS/subnet acceptance and exit routing off.

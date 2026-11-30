@@ -1,3 +1,26 @@
+v4.1.0 (bioluks) - Incoming transfer control, DNS scopes, faster WebUI
+
+- Incoming Taildrop files show a progress notification (name, size, percent,
+  speed) with Cancel as soon as they start, even when the companion is closed.
+  Cancel stops the transfer within about a second. An engine patch fixes
+  Tailscale 1.104.7 never reporting receive progress and adds the abort
+  (compatibility android-compat-2).
+- Optional: cancel incoming files automatically on mobile data.
+- Clearer DNS explanations: "Tailscale DNS" applies tailnet DNS inside
+  Tailscale only; "Use Tailscale DNS for all apps" redirects every app's DNS
+  and builds on it.
+- New Advanced settings in the companion and the WebUI: limit system-wide DNS to
+  the personal or the work profile, and choose whether DNS of apps inside
+  another VPN is redirected (off by default, so that VPN's DNS keeps working).
+  The status explains when a VPN is active and why a private tailnet resolver is
+  unreachable from VPN apps that do not allow a custom DNS server.
+- The module WebUI is rebuilt as a lean copy of the companion: same layout and
+  colours, commands run without blocking the page, and the last status shows
+  instantly. Lucide icons are gone.
+- Status reads are faster (one parse of the daemon status, batched route
+  checks, parallel queries, no Manager description rewrite on reads).
+- Version code 40100000.
+
 v4.0.1 (bioluks) - TailMate release signing key
 
 - Sign the companion with the new TailMate release key (CN=TailMate,

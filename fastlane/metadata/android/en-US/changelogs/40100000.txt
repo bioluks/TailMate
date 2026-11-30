@@ -1,0 +1,2 @@
+Incoming files show a progress notification with Cancel, even when the app is closed (needs module 4.1.0). Optional: cancel incoming files on mobile data.
+Clearer DNS explanations and new Advanced settings: limit system-wide DNS to the personal or work profile, and keep other VPNs' DNS untouched.
