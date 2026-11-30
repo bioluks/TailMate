@@ -228,10 +228,11 @@ class SystemDnsTests(RuntimeHarness):
 
     def maintain(self):
         # What supervisor maintenance runs every 60 s, under the control lock.
+        # The running supervisor may hold that lock briefly; wait like it would.
         return subprocess.run(['/bin/sh', '-c', '. "$BUNDLE_DIR/tailscale/scripts/common.sh"; '
                                '. "$BUNDLE_DIR/tailscale/scripts/system-dns.sh"; '
                                'with_control_lock system_dns_sync'],
-                              env=self.env, capture_output=True, text=True, timeout=15)
+                              env=dict(self.env, TM_LOCK_TIMEOUT='10'), capture_output=True, text=True, timeout=20)
 
     def fake_interface(self, name, flags='0x1091'):
         net = self.root / 'sys-net'
