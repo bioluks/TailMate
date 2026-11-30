@@ -332,3 +332,48 @@ Evidence:
 Limits: not flashed on a device, because the module bytes are unchanged and the
 phones were not connected. 4.0.0 companion installs must be uninstalled once
 before 4.0.1 installs (signing key change).
+
+## v4.1.0_tailscale1.104.7 — incoming transfer control, DNS scopes, faster WebUI
+
+Published on 2026-11-30 (tag CI run 46330289635 passed: engine built from
+source against the lock, packages verified and reproducible, release APK
+signed with the TailMate key `3e3238fa…9cd089`). GitHub and Forgejo carry
+byte-identical assets.
+
+Version code `40100000`. Engine compatibility `android-compat-2` (patch 0003:
+incoming Taildrop progress and abort on partial removal), rebuilt twice in
+`golang:1.27.4-trixie` with identical bytes
+(`1.104.7-tm-android-compat-2-ec3c6bcdb67d`).
+
+| Candidate | SHA-256 |
+| --- | --- |
+| `TailMate-v4.1.0_tailscale1.104.7.zip` | `1f4fb4bc224f36675b84300154594acf65f7abc35f8280e5b0bd1fe660fdcf1c` |
+| `TailMate-arm-v4.1.0_tailscale1.104.7.zip` | `356393ef9e9e2d05a1b103bb4b622021d44c2165fd11f16a456cc2f64fd017f8` |
+| `TailMate-arm64-v4.1.0_tailscale1.104.7.zip` | `28792c1913bc0c96bcc03d9296d1fb6feebe409dfcb29e18b47338bea8916f7a` |
+
+All three pass `verify-package.py`. Linux suite (238 tests), WebUI typecheck,
+vitest (136) and Playwright (36) pass. Both phones ran the universal ZIP above
+and a debug-signed companion over a no-reboot flash, on mobile data (tailnet
+via DERP):
+
+- Poco F1 `60b09a5f`: OnePlus → Poco Taildrop with the companion closed raised
+  the "Receiving tm-300m.bin" notification (bytes, percent, speed) within one
+  second of the first bytes; its Cancel aborted the transfer (`500 incoming
+  file cancelled` on the sender, partial removed, "Transfer cancelled"). An
+  8 MB file completed with the "received" notification and the progress
+  notification cleared. With `taildropMobile=refuse` on LTE the transfer was
+  refused with the "Incoming file cancelled" notification.
+- OnePlus 9 Pro `7a3c3b6d` (work profile, user 10): `dnsScope=personal`
+  installed `--uid-owner 1000000-1099999 -j RETURN` in `TM_SYSDNS`/`TM_SYSDNS6`;
+  `all` removed it. With PrivateVPN connected in the work profile, status
+  reported `systemDns.vpn: "tun0"` and the `system-dns-vpn` note; the work
+  profile's DNS hit the `-o tun+ -j RETURN` rule, while personal lookups
+  (`poco.lan`) were DNATed to `100.64.0.6`. `status-json` went from 4.1–4.4 s
+  (4.0.x) to about 2.0 s.
+- KernelSU-Next WebUI: commands run through `ksu.spawn`; a radio tap paints in
+  under 0.6 s while the command still runs (it took ~2 s with `ksu.exec`).
+- The predecessor's AFWall chains on the OnePlus were removed by the user
+  before testing.
+
+Limits: Magisk and APatch not tested. ARMv7 ZIP verified offline only. The
+companion tested on devices was debug-signed; the release APK is signed in CI.
