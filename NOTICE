@@ -79,5 +79,4 @@ SOFTWARE.
 WebUI components
 ----------------
 The WebUI includes the KernelSU JavaScript bridge under the Apache License 2.0
-(webroot/licenses/Apache-2.0.txt) and Lucide icons under the ISC license, with
-icons derived from Feather under the MIT license (webroot/licenses/Lucide.txt).
+(webroot/licenses/Apache-2.0.txt).

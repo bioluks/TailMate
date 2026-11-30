@@ -27,7 +27,6 @@ REQUIRED_ENTRIES = {
     "uninstall.sh",
     "webroot/index.html",
     "webroot/licenses/Apache-2.0.txt",
-    "webroot/licenses/Lucide.txt",
     "tailscale/config/module.conf",
     "tailscale/scripts/tailscale-service",
     "files/manifest.sha256",

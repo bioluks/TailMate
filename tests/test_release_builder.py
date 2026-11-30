@@ -38,7 +38,6 @@ class ReleaseBuilderTests(unittest.TestCase):
             "META-INF/com/google/android/updater-script": b"#MAGISK\n",
             "webroot/index.html": b"<!doctype html><title>Tailscale</title>\n",
             "webroot/licenses/Apache-2.0.txt": b"Apache License 2.0 fixture\n",
-            "webroot/licenses/Lucide.txt": b"Lucide license fixture\n",
             "tailscale/config/module.conf": b"MODE=native\n",
             "tailscale/scripts/tailscale-service": b"#!/system/bin/sh\nexit 0\n",
             "files/VERSION.txt": b"v1.2.3\n",

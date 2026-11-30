@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "enabled": true,
+  "lifecycle": "running",
+  "mode": "native",
+  "moduleVersion": "4.1.0_tailscale1.104.7",
+  "tailscaleVersion": "1.104.7",
+  "runtime": {
+    "activeVersion": "2.0.0-beta.1",
+    "stagedVersion": null,
+    "previousVersion": null
+  },
+  "taildrop": {
+    "directory": "/sdcard/Download",
+    "receiver": "running"
+  },
+  "diagnostics": [
+    {
+      "code": "system-dns-vpn",
+      "severity": "info",
+      "message": "A VPN is active; apps inside it keep that VPN's DNS"
+    }
+  ],
+  "systemDns": {
+    "enabled": true,
+    "applied": true,
+    "privateDns": "off",
+    "target": "100.64.0.6",
+    "privateResolver": true,
+    "vpn": "tun0"
+  },
+  "components": {
+    "supervisor": "running",
+    "daemon": "running",
+    "dataPlane": "running",
+    "web": "running"
+  },
+  "tailscale": {
+    "BackendState": "Running",
+    "Health": [],
+    "Self": {
+      "HostName": "localhost",
+      "DNSName": "pkx110.tail10670e.ts.net.",
+      "TailscaleIPs": [
+        "100.64.10.20",
+        "fd7a:115c:a1e0::1"
+      ]
+    }
+  },
+  "prefs": {
+    "RouteAll": false,
+    "CorpDNS": true,
+    "ExitNodeID": "",
+    "ControlURL": "https://headscale.example.com"
+  },
+  "advanced": {
+    "dnsScope": "all",
+    "dnsVpn": "skip",
+    "taildropMobile": "allow",
+    "workProfile": true
+  }
+}

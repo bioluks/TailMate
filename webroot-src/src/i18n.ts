@@ -19,20 +19,3 @@ export function setLanguage(value: Language): void {
 export function t(english: string, chinese: string): string {
   return language === "zh-CN" ? chinese : english;
 }
-
-export function appendLanguageSelector(header: HTMLElement): void {
-  const label = document.createElement("label");
-  label.className = "language-selector";
-  label.append(t("Language", "语言"));
-  const select = document.createElement("select");
-  select.dataset.language = "";
-  for (const [value, text] of [["en", "English"], ["zh-CN", "简体中文"]]) {
-    const option = document.createElement("option");
-    option.value = value!;
-    option.textContent = text!;
-    select.append(option);
-  }
-  select.value = language;
-  label.append(select);
-  header.append(label);
-}

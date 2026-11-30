@@ -65,7 +65,6 @@ def good_entries() -> dict[str, bytes]:
             "uninstall.sh": b"#!/system/bin/sh\nexit 0\n",
             "webroot/index.html": b"<!doctype html><title>Tailscale</title>\n",
             "webroot/licenses/Apache-2.0.txt": b"Apache License 2.0 fixture\n",
-            "webroot/licenses/Lucide.txt": b"Lucide license fixture\n",
             "tailscale/config/module.conf": b"MODE=native\n",
             "tailscale/scripts/tailscale-service": b"#!/system/bin/sh\nexit 0\n",
             "files/tailscale-arm": b"arm-cli",
@@ -199,8 +198,8 @@ class PackageVerifierTests(unittest.TestCase):
 
     def test_rejects_missing_webui_license(self) -> None:
         entries = good_entries()
-        entries.pop("webroot/licenses/Lucide.txt")
-        self.assert_rejected(entries, "missing required entry: webroot/licenses/Lucide.txt")
+        entries.pop("webroot/licenses/Apache-2.0.txt")
+        self.assert_rejected(entries, "missing required entry: webroot/licenses/Apache-2.0.txt")
 
     def test_rejects_crlf_shell_script(self) -> None:
         entries = good_entries()

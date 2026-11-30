@@ -16,18 +16,45 @@ export interface RuntimeComponents {
   web: ComponentState;
 }
 
+export type DnsScope = "all" | "personal" | "work";
+export type DnsVpn = "skip" | "redirect";
+export type TaildropMobile = "allow" | "refuse";
+
+export interface AdvancedSettings {
+  dnsScope: DnsScope;
+  dnsVpn: DnsVpn;
+  taildropMobile: TaildropMobile;
+  workProfile: boolean;
+}
+
+export interface SystemDns {
+  enabled: boolean;
+  applied: boolean;
+  privateDns: "off" | "opportunistic" | "hostname" | null;
+  /** IPv4 resolver the redirect targets; null when unknown or unreported. */
+  target: string | null;
+  /** The resolver is reachable only through the tailnet or LAN. */
+  privateResolver: boolean;
+  /** Active non-Tailscale VPN interface, or null. */
+  vpn: string | null;
+}
+
 export interface RuntimeStatus {
   schemaVersion: 2;
   enabled: boolean;
   lifecycle: Lifecycle;
   mode: "native" | "userspace";
   panelURL: string;
-  hostname: string | null;
+  /** MagicDNS name without the trailing dot, else the reported host name. */
+  dnsName: string | null;
   backendState: string;
   ipv4: string | null;
+  ipv6: string | null;
   acceptRoutes: boolean | null;
   acceptDNS: boolean | null;
-  systemDns: { enabled: boolean; applied: boolean; privateDns: "off" | "opportunistic" | "hostname" | null } | null;
+  systemDns: SystemDns | null;
+  /** Absent on modules older than 4.1.0. */
+  advanced: AdvancedSettings | null;
   exitNode: string | null;
   controlURL: string | null;
   moduleVersion: string;
@@ -37,9 +64,15 @@ export interface RuntimeStatus {
   taildrop: { directory: string; receiver: ComponentState };
   diagnostics: Diagnostic[];
   health: string[];
+  migrationRequired: boolean;
+  awaitingEnable: boolean;
 }
 
 type JsonObject = Record<string, unknown>;
+
+function invalid(): never {
+  throw new Error("Invalid runtime status");
+}
 
 function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47,41 +80,69 @@ function isObject(value: unknown): value is JsonObject {
 
 function requireString(object: JsonObject, key: string): string {
   const value = object[key];
-  if (typeof value !== "string") {
-    throw new Error("Invalid runtime status");
-  }
-  return value;
+  return typeof value === "string" ? value : invalid();
 }
 
 function requireComponent(value: unknown): ComponentState {
-  if (value !== "running" && value !== "stopped" && value !== "unknown") {
-    throw new Error("Invalid runtime status");
-  }
-  return value;
+  return value === "running" || value === "stopped" || value === "unknown" ? value : invalid();
 }
 
 function nullableString(value: unknown): string | null {
-  if (value !== null && typeof value !== "string") throw new Error("Invalid runtime status");
+  if (value !== null && typeof value !== "string") invalid();
   return value;
+}
+
+function optionalString(value: unknown): string | null {
+  return value === undefined ? null : nullableString(value);
 }
 
 function stringList(value: unknown): string[] {
   if (value === null || value === undefined) return [];
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) throw new Error("Invalid runtime status");
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) invalid();
   return value;
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  if (value === undefined) return fallback;
+  return allowed.includes(value as T) ? value as T : invalid();
+}
+
+function parseSystemDns(raw: unknown): SystemDns | null {
+  if (raw === undefined) return null;
+  if (!isObject(raw) || typeof raw.enabled !== "boolean" || typeof raw.applied !== "boolean") invalid();
+  const privateDns = raw.privateDns;
+  if (privateDns !== undefined && privateDns !== "off" && privateDns !== "opportunistic" && privateDns !== "hostname") invalid();
+  if (raw.privateResolver !== undefined && typeof raw.privateResolver !== "boolean") invalid();
+  return {
+    enabled: raw.enabled,
+    applied: raw.applied,
+    privateDns: privateDns ?? null,
+    target: optionalString(raw.target) || null,
+    privateResolver: raw.privateResolver === true,
+    vpn: optionalString(raw.vpn) || null,
+  };
+}
+
+function parseAdvanced(raw: unknown): AdvancedSettings | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isObject(raw)) invalid();
+  if (raw.workProfile !== undefined && typeof raw.workProfile !== "boolean") invalid();
+  return {
+    dnsScope: oneOf(raw.dnsScope, ["all", "personal", "work"] as const, "all"),
+    dnsVpn: oneOf(raw.dnsVpn, ["skip", "redirect"] as const, "skip"),
+    taildropMobile: oneOf(raw.taildropMobile, ["allow", "refuse"] as const, "allow"),
+    workProfile: raw.workProfile === true,
+  };
 }
 
 export function parseRuntimeStatus(input: string): RuntimeStatus {
   try {
     const raw: unknown = JSON.parse(input);
-    if (!isObject(raw) || raw.schemaVersion !== 2 || typeof raw.enabled !== "boolean" || !isObject(raw.components) || !isObject(raw.runtime) || !isObject(raw.taildrop)) {
-      throw new Error("Invalid runtime status");
-    }
-
-    if (!LIFECYCLES.includes(raw.lifecycle as Lifecycle) || !Array.isArray(raw.diagnostics)) throw new Error("Invalid runtime status");
+    if (!isObject(raw) || raw.schemaVersion !== 2 || typeof raw.enabled !== "boolean" || !isObject(raw.components) || !isObject(raw.runtime) || !isObject(raw.taildrop)) invalid();
+    if (!LIFECYCLES.includes(raw.lifecycle as Lifecycle) || !Array.isArray(raw.diagnostics)) invalid();
     const lifecycle = raw.lifecycle as Lifecycle;
     const diagnostics: Diagnostic[] = raw.diagnostics.map((item: unknown) => {
-      if (!isObject(item) || !["info", "warning", "error"].includes(String(item.severity))) throw new Error("Invalid runtime status");
+      if (!isObject(item) || !["info", "warning", "error"].includes(String(item.severity))) invalid();
       const detail = item.detail === undefined ? null : requireString(item, "detail");
       return { code: requireString(item, "code"), severity: item.severity as Diagnostic["severity"], message: requireString(item, "message"), detail };
     });
@@ -90,12 +151,8 @@ export function parseRuntimeStatus(input: string): RuntimeStatus {
       stagedVersion: nullableString(raw.runtime.stagedVersion),
       previousVersion: nullableString(raw.runtime.previousVersion),
     };
-
     const mode = raw.mode;
-    if (mode !== "native" && mode !== "userspace") {
-      throw new Error("Invalid runtime status");
-    }
-
+    if (mode !== "native" && mode !== "userspace") invalid();
     const components: RuntimeComponents = {
       supervisor: requireComponent(raw.components.supervisor),
       daemon: requireComponent(raw.components.daemon),
@@ -104,28 +161,24 @@ export function parseRuntimeStatus(input: string): RuntimeStatus {
     };
 
     let backendState = raw.enabled ? "Unknown" : "Stopped";
-    let hostname: string | null = null;
+    let dnsName: string | null = null;
     let ipv4: string | null = null;
+    let ipv6: string | null = null;
     let health: string[] = [];
     if (raw.tailscale !== null) {
-      if (!isObject(raw.tailscale)) {
-        throw new Error("Invalid runtime status");
-      }
+      if (!isObject(raw.tailscale)) invalid();
       backendState = requireString(raw.tailscale, "BackendState");
       health = stringList(raw.tailscale.Health);
-      if (raw.tailscale.Self !== null && raw.tailscale.Self !== undefined) {
-        if (!isObject(raw.tailscale.Self)) {
-          throw new Error("Invalid runtime status");
-        }
-        const hostName = requireString(raw.tailscale.Self, "HostName");
-        const dnsNameValue = raw.tailscale.Self.DNSName;
-        if (dnsNameValue !== undefined && typeof dnsNameValue !== "string") {
-          throw new Error("Invalid runtime status");
-        }
-        const ips = stringList(raw.tailscale.Self.TailscaleIPs);
-        const dnsLabel = dnsNameValue?.replace(/\.$/, "").split(".")[0] ?? "";
-        hostname = dnsLabel || hostName || null;
+      const self = raw.tailscale.Self;
+      if (self !== null && self !== undefined) {
+        if (!isObject(self)) invalid();
+        const hostName = requireString(self, "HostName");
+        const dnsNameValue = self.DNSName;
+        if (dnsNameValue !== undefined && typeof dnsNameValue !== "string") invalid();
+        const ips = stringList(self.TailscaleIPs);
+        dnsName = dnsNameValue?.replace(/\.$/, "") || hostName || null;
         ipv4 = ips.find((value) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)) ?? null;
+        ipv6 = ips.find((value) => value.includes(":")) ?? null;
       }
     }
 
@@ -134,48 +187,31 @@ export function parseRuntimeStatus(input: string): RuntimeStatus {
     let exitNode: string | null = null;
     let controlURL: string | null = null;
     if (raw.prefs !== null) {
-      if (!isObject(raw.prefs) || typeof raw.prefs.RouteAll !== "boolean" || typeof raw.prefs.CorpDNS !== "boolean") {
-        throw new Error("Invalid runtime status");
-      }
+      if (!isObject(raw.prefs) || typeof raw.prefs.RouteAll !== "boolean" || typeof raw.prefs.CorpDNS !== "boolean") invalid();
       acceptRoutes = raw.prefs.RouteAll;
       acceptDNS = raw.prefs.CorpDNS;
       const exitNodeID = raw.prefs.ExitNodeID;
-      if (typeof exitNodeID !== "string") {
-        throw new Error("Invalid runtime status");
-      }
+      if (typeof exitNodeID !== "string") invalid();
       exitNode = exitNodeID || null;
       if (raw.prefs.ControlURL !== undefined) controlURL = nullableString(raw.prefs.ControlURL);
     }
 
-    let systemDns: RuntimeStatus["systemDns"] = null;
-    if (raw.systemDns !== undefined) {
-      if (!isObject(raw.systemDns) || typeof raw.systemDns.enabled !== "boolean"
-          || typeof raw.systemDns.applied !== "boolean") {
-        throw new Error("Invalid runtime status");
-      }
-      const privateDns = raw.systemDns.privateDns;
-      if (privateDns !== undefined && privateDns !== "off" && privateDns !== "opportunistic" && privateDns !== "hostname") {
-        throw new Error("Invalid runtime status");
-      }
-      systemDns = { enabled: raw.systemDns.enabled, applied: raw.systemDns.applied, privateDns: privateDns ?? null };
-    }
-
     const webListen = raw.webListen ?? "127.0.0.1:8088";
-    if (typeof webListen !== "string" || !/^127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(webListen) || Number(webListen.split(":")[1]) > 65535) {
-      throw new Error("Invalid runtime status");
-    }
+    if (typeof webListen !== "string" || !/^127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(webListen) || Number(webListen.split(":")[1]) > 65535) invalid();
     return {
       schemaVersion: 2,
       enabled: raw.enabled,
       lifecycle,
       mode,
       panelURL: `http://${webListen}/`,
-      hostname,
+      dnsName,
       backendState,
       ipv4,
+      ipv6,
       acceptRoutes,
       acceptDNS,
-      systemDns,
+      systemDns: parseSystemDns(raw.systemDns),
+      advanced: parseAdvanced(raw.advanced),
       exitNode,
       controlURL,
       moduleVersion: requireString(raw, "moduleVersion"),
@@ -185,8 +221,15 @@ export function parseRuntimeStatus(input: string): RuntimeStatus {
       taildrop: { directory: requireString(raw.taildrop, "directory"), receiver: requireComponent(raw.taildrop.receiver) },
       diagnostics,
       health,
+      migrationRequired: lifecycle === "migration-required" || diagnostics.some((item) => item.code === "migration-required"),
+      awaitingEnable: diagnostics.some((item) => item.code === "migration-awaiting-enable"),
     };
   } catch {
     throw new Error("Invalid runtime status");
   }
+}
+
+/** Sign-in, DNS and folder changes need the owned daemon and a settled identity (companion: daemonControlsBlocked). */
+export function daemonControlsBlocked(status: RuntimeStatus): boolean {
+  return !status.enabled || status.components.daemon !== "running" || status.migrationRequired || status.awaitingEnable;
 }
