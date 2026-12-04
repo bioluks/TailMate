@@ -70,6 +70,8 @@ system_dns_maintain() {
 backoff=1
 healthy_for=0
 maintenance_in=0
+dns_watch_in=0
+dns_failures=0
 load_config || true
 while :; do
   with_control_lock reconcile
@@ -87,6 +89,14 @@ while :; do
       with_control_lock system_dns_maintain || log WARN 'System-wide DNS is still not applied'
     fi
     maintenance_in=60
+  fi
+  # Resolver watch: lift the redirect while the tailnet resolver is silent.
+  if [ "$dns_watch_in" -le 0 ]; then
+    if system_dns_enabled; then
+      with_control_lock system_dns_watch "$dns_failures"
+      if [ $? = 3 ]; then dns_failures=$((dns_failures + 1)); else dns_failures=0; fi
+    fi
+    dns_watch_in=$SYSTEM_DNS_WATCH_INTERVAL
   fi
   case "$result" in
     11)
@@ -115,4 +125,5 @@ while :; do
   wait "$sleep_pid" 2>/dev/null || true
   sleep_pid=
   maintenance_in=$((maintenance_in - delay))
+  dns_watch_in=$((dns_watch_in - delay))
 done

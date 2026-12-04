@@ -59,6 +59,7 @@ const ACTIONS: ReadonlySet<string> = new Set([
 export const ADVANCED_VALUES = {
   dnsScope: ["all", "personal", "work"],
   dnsVpn: ["skip", "redirect"],
+  dnsOutage: ["fallback", "block"],
   taildropMobile: ["allow", "refuse"],
 } as const;
 

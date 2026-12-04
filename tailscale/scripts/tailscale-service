@@ -123,7 +123,7 @@ advanced_save() (
   key=${line%%=*}
   value=${line#*=}
   if [ "$key" = "$line" ] || ! advanced_valid "$key" "$value"; then
-    echo 'Unknown setting; use dnsScope=all|personal|work, dnsVpn=skip|redirect or taildropMobile=allow|refuse' >&2
+    echo 'Unknown setting; use dnsScope=all|personal|work, dnsVpn=skip|redirect, dnsOutage=fallback|block or taildropMobile=allow|refuse' >&2
     exit 2
   fi
   [ ! -L "$ADVANCED_FILE" ] || { echo 'Refusing symbolic-link settings file' >&2; exit 1; }
@@ -150,6 +150,11 @@ advanced_save() (
           exit 0
         fi
       fi ;;
+    dnsOutage)
+      # Blocking mode never keeps the redirect lifted: restore it now.
+      if [ "$value" = block ] && [ -f "$SYSTEM_DNS_FALLBACK" ] && system_dns_enabled && daemon_running; then
+        system_dns_sync || log WARN 'Advanced setting saved, but system-wide DNS could not be re-applied'
+      fi ;;
   esac
   echo 'Saved'
 )
@@ -164,7 +169,7 @@ version_json() {
 status_json() {
   local enabled=true supervisor=stopped daemon=stopped web=stopped lifecycle=stopped config_ok=1 receiver=stopped
   local tailscale_status=null tailscale_prefs=null module_version engine_version warning health saved android_dns_write_blocked=0
-  local scratch status_job prefs_job users_job private_job version_job dns_job='' rules_job='' sd_enabled=false sd_applied=false sd_rules=0 private_mode vpn target private_resolver=false work_profile=false
+  local scratch status_job prefs_job users_job private_job version_job dns_job='' rules_job='' sd_enabled=false sd_applied=false sd_rules=0 sd_fallback=false private_mode vpn target private_resolver=false work_profile=false
   DIAGNOSTICS=
   DATA_PLANE=stopped
   load_config || { config_ok=0; diagnostic config-invalid error "$CONFIG_ERROR"; }
@@ -278,6 +283,10 @@ EOF
         diagnostic system-dns-vpn-redirect warning \
           "VPN $vpn is active and DNS inside it is redirected to the private resolver $target; lookups from that VPN can fail"
       fi
+    elif [ -f "$SYSTEM_DNS_FALLBACK" ] && [ "$daemon" = running ]; then
+      sd_fallback=true
+      diagnostic system-dns-fallback warning \
+        "The tailnet resolver ${target:-} is not answering; apps use Android's DNS until it answers again"
     elif [ "$SYSTEM_DNS_RULES" = 0 ] && [ "$SYSTEM_DNS_SCOPE" = work ]; then
       diagnostic system-dns-no-work-profile warning 'System-wide DNS is limited to the work profile, but this device has no work profile'
     else
@@ -319,9 +328,9 @@ EOF
   printf '"runtime":{"activeVersion":'; version_json "$BUNDLE_DIR"
   printf ',"stagedVersion":'; version_json "$TM_STAGED_DIR"
   printf ',"previousVersion":'; version_json "$TS_DIR/previous"
-  printf '},"advanced":{"dnsScope":"%s","dnsVpn":"%s","taildropMobile":"%s","workProfile":%s}' \
-    "$ADVANCED_DNS_SCOPE" "$ADVANCED_DNS_VPN" "$ADVANCED_TAILDROP_MOBILE" "$work_profile"
-  printf ',"systemDns":{"enabled":%s,"applied":%s,"privateDns":"%s","target":' "$sd_enabled" "$sd_applied" "$private_mode"
+  printf '},"advanced":{"dnsScope":"%s","dnsVpn":"%s","dnsOutage":"%s","taildropMobile":"%s","workProfile":%s}' \
+    "$ADVANCED_DNS_SCOPE" "$ADVANCED_DNS_VPN" "$ADVANCED_DNS_OUTAGE" "$ADVANCED_TAILDROP_MOBILE" "$work_profile"
+  printf ',"systemDns":{"enabled":%s,"applied":%s,"fallback":%s,"privateDns":"%s","target":' "$sd_enabled" "$sd_applied" "$sd_fallback" "$private_mode"
   if [ -n "$target" ]; then printf '"%s"' "$target"; else printf 'null'; fi
   printf ',"privateResolver":%s,"vpn":' "$private_resolver"
   if [ -n "$vpn" ]; then printf '"%s"},' "$vpn"; else printf 'null},'; fi

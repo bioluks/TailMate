@@ -335,6 +335,8 @@ function handleSwitch(input: HTMLInputElement): void {
     void mutate(selector, wanted ? "enable-system-dns" : "disable-system-dns", { checked: wanted, success: wanted ? t("System-wide DNS enabled", "系统级 DNS 已启用") : t("System-wide DNS disabled", "系统级 DNS 已停用") });
   } else if (name === "dns-vpn") {
     void mutate(selector, "set-advanced", { checked: wanted, input: `dnsVpn=${wanted ? "redirect" : "skip"}`, success: t("Saved", "已保存") });
+  } else if (name === "dns-outage") {
+    void mutate(selector, "set-advanced", { checked: wanted, input: `dnsOutage=${wanted ? "block" : "fallback"}`, success: t("Saved", "已保存") });
   } else if (name === "taildrop-mobile") {
     void mutate(selector, "set-advanced", { checked: wanted, input: `taildropMobile=${wanted ? "refuse" : "allow"}`, success: t("Saved", "已保存") });
   }

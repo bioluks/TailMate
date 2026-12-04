@@ -34,6 +34,7 @@
     <string name="module_system_dns">让所有应用使用 Tailscale DNS</string>
     <string name="module_system_dns_summary">将所有应用的普通 DNS（53 端口）发送到 tailnet 解析器，使应用能打开 MagicDNS 名称并使用 tailnet 的 DNS（例如广告拦截）。需要开启 Tailscale DNS。Android 私人 DNS 设为指定提供商时，以及内置 DNS-over-HTTPS 的应用，会绕过此设置。</string>
     <string name="module_system_dns_not_applied">系统级 DNS 已启用，但守护进程停止时不会生效。</string>
+    <string name="module_system_dns_fallback">你的 tailnet 解析器没有响应，应用暂时使用 Android 的 DNS。解析器恢复响应后会自动重新让所有应用使用 Tailscale DNS。</string>
     <string name="module_system_dns_enabled">系统级 DNS 已启用</string>
     <string name="module_system_dns_disabled">系统级 DNS 已停用</string>
     <string name="module_updates">更新控制</string>
@@ -83,6 +84,7 @@
     <string name="status_dns">DNS</string>
     <string name="status_dns_all_apps">所有应用使用 Tailscale</string>
     <string name="status_dns_not_applied">所有应用（未生效）</string>
+    <string name="status_dns_fallback">Android DNS（tailnet 解析器不可用）</string>
     <string name="status_mode">模式</string>
     <string name="status_version">模块</string>
     <string name="status_warning">警告</string>
@@ -133,6 +135,10 @@
     <string name="module_dns_vpn_private">你的解析器是私有地址，只能经 tailnet 或局域网访问；除非 VPN 应用允许设置自定义 DNS 服务器，否则多数 VPN 应用无法使用它。</string>
     <string name="module_dns_vpn_enabled">其他 VPN 内的 DNS 将被重定向</string>
     <string name="module_dns_vpn_disabled">其他 VPN 保留自己的 DNS</string>
+    <string name="module_dns_outage">tailnet 解析器不可用时仍重定向 DNS</string>
+    <string name="module_dns_outage_help">关闭（推荐）：tailnet 解析器停止响应时，应用暂时使用 Android 的 DNS，直到解析器恢复，应用可继续工作。开启：DNS 保持重定向，故障期间解析会失败，查询不会离开 tailnet。</string>
+    <string name="module_dns_outage_enabled">解析器故障期间 DNS 保持重定向</string>
+    <string name="module_dns_outage_disabled">解析器故障期间应用改用 Android 的 DNS</string>
     <string name="module_taildrop_mobile">使用移动数据时取消接收文件</string>
     <string name="module_taildrop_mobile_help">设备使用移动数据时，自动取消传入的 Taildrop 文件（文件开始时及约每 10 秒检查一次）。</string>
     <string name="module_taildrop_mobile_enabled">使用移动数据时将取消接收文件</string>

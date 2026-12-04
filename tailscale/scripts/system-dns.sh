@@ -17,6 +17,12 @@
 # IPv6: when the kernel has IPv6 NAT and the tailnet provides an IPv6
 # nameserver, IPv6 queries are redirected the same way. Otherwise IPv6
 # port 53 is rejected so resolvers fall back to the redirected IPv4 path.
+#
+# Resolver outages: the redirect sends every app's DNS into the tailnet, so a
+# resolver that stops answering (tailnet down, resolver host offline) breaks
+# all name resolution while other traffic still flows. With dnsOutage=fallback
+# (the default) the supervisor probes the resolver, removes the rules after two
+# failed probes and re-applies them once it answers; dnsOutage=block keeps them.
 
 SYSTEM_DNS_FLAG="$TS_DIR/system-dns-enabled"
 SYSTEM_DNS_MARK="$TS_DIR/system-dns-applied"
@@ -26,6 +32,9 @@ SYSTEM_DNS_SCOPE_FILE="$TS_DIR/system-dns-scope"
 SYSTEM_DNS_CHAIN=TM_SYSDNS
 SYSTEM_DNS_CHAIN6=TM_SYSDNS6
 SYSTEM_DNS_DISCOVERED=
+# Present while the redirect is lifted because the resolver does not answer.
+SYSTEM_DNS_FALLBACK="$RUN_DIR/system-dns-fallback"
+SYSTEM_DNS_WATCH_INTERVAL=${TM_DNS_WATCH_INTERVAL:-15}
 SYSTEM_DNS_TARGET4=
 SYSTEM_DNS_TARGET6=
 SYSTEM_DNS_NODE4=
@@ -203,8 +212,10 @@ system_dns_private_address() {
   esac
 }
 
-system_dns_probe() {
-  local output self answers
+# A public name must resolve through the tailnet resolver. The probe goes to the
+# resolver directly, which the chain exempts, so it also works while redirected.
+system_dns_probe_public() {
+  local output
   if [ -x "$TM_BUSYBOX" ]; then
     output=$(bounded 3 "$TM_BUSYBOX" nslookup example.com "${SYSTEM_DNS_TARGET4}" 2>/dev/null)
   else
@@ -213,6 +224,11 @@ system_dns_probe() {
   # The server banner also contains "Address"; require an actual answer section.
   printf '%s\n' "$output" | grep -q '^Name:' || return 1
   printf '%s\n' "$output" | grep -q '^Address' || return 1
+}
+
+system_dns_probe() {
+  local self answers
+  system_dns_probe_public || return 1
   # MagicDNS must also work through the chosen resolver.
   self=$(printf '%s\n' "$SYSTEM_DNS_JSON" |
     sed -n 's/.*"SelfDNSName":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
@@ -362,7 +378,7 @@ system_dns_remove_all() {
 
 # Guarded cleanup: never touches netfilter unless this feature owns rules.
 system_dns_remove_quiet() {
-  rm -f "$SYSTEM_DNS_SCOPE_FILE"
+  rm -f "$SYSTEM_DNS_SCOPE_FILE" "$SYSTEM_DNS_FALLBACK"
   system_dns_owned || return 0
   system_dns_remove_all
   rm -f "$SYSTEM_DNS_MARK"
@@ -500,9 +516,10 @@ system_dns_apply() {
     echo 'Another DNS redirect is active; disable the other DNS module before enabling system-wide DNS' >&2
     return 1
   fi
+  # Status 3: the resolver does not answer; callers may fall back instead.
   system_dns_probe || {
     echo 'The tailnet resolver did not answer the DNS probe (public and MagicDNS names); check the tailnet DNS configuration' >&2
-    return 1
+    return 3
   }
   system_dns_remove_all
   iptables -t nat -N "$SYSTEM_DNS_CHAIN" || return 1
@@ -529,17 +546,70 @@ system_dns_apply() {
   # changed resolver is re-applied (enable writes it itself after this).
   if system_dns_enabled; then system_dns_desired > "$SYSTEM_DNS_FLAG" || { system_dns_remove_all; return 1; }; fi
   system_dns_signature > "$SYSTEM_DNS_SCOPE_FILE" || { system_dns_remove_all; return 1; }
+  rm -f "$SYSTEM_DNS_FALLBACK"
+}
+
+# Lift the redirect while the resolver is down; the flag file keeps the target
+# so the watch can probe it and restore the rules.
+system_dns_fall_back() {
+  system_dns_remove_all
+  rm -f "$SYSTEM_DNS_MARK"
+  if [ ! -f "$SYSTEM_DNS_FALLBACK" ]; then
+    : > "$SYSTEM_DNS_FALLBACK"
+    log WARN "Tailnet resolver ${SYSTEM_DNS_TARGET4:-} is not answering; apps use Android's DNS until it answers again"
+  fi
+}
+
+system_dns_outage_fallback() {
+  load_advanced
+  [ "$ADVANCED_DNS_OUTAGE" = fallback ]
 }
 
 system_dns_sync() {
+  local status
   if system_dns_enabled; then
     if daemon_running; then
       system_dns_discover || { log WARN 'System-wide DNS could not read the tailnet configuration'; return 1; }
-      system_dns_current || system_dns_apply || { log WARN 'System-wide DNS could not be applied'; return 1; }
+      system_dns_current && return 0
+      system_dns_apply
+      status=$?
+      [ "$status" != 0 ] || return 0
+      if [ "$status" = 3 ] && system_dns_outage_fallback; then
+        system_dns_fall_back
+        return 0
+      fi
+      log WARN 'System-wide DNS could not be applied'
+      return 1
     else
       system_dns_remove_quiet
     fi
   else
     system_dns_remove_quiet
   fi
+}
+
+# Resolver watch, run by the supervisor about every 15 s under the control lock.
+# FAILURES is the caller's count of consecutive failed probes; status 3 reports
+# a failed probe. One lost UDP reply does not lift the redirect, two in a row do.
+system_dns_watch() {
+  local failures="$1" stored6 node4 node6
+  system_dns_enabled && daemon_running || return 0
+  if ! system_dns_outage_fallback; then
+    rm -f "$SYSTEM_DNS_FALLBACK"
+    return 0
+  fi
+  # The applied target is in the flag file; no daemon query is needed.
+  read -r SYSTEM_DNS_TARGET4 stored6 node4 node6 < "$SYSTEM_DNS_FLAG" 2>/dev/null || return 0
+  case "$SYSTEM_DNS_TARGET4" in '' | none) return 0 ;; esac
+  if [ -f "$SYSTEM_DNS_FALLBACK" ]; then
+    system_dns_probe_public || return 3
+    if system_dns_apply >/dev/null 2>&1; then
+      log INFO 'Tailnet resolver answers again; system-wide DNS is restored'
+    fi
+    return 0
+  fi
+  system_dns_rules_present || return 0
+  system_dns_probe_public && return 0
+  [ "$failures" -ge 1 ] && system_dns_fall_back
+  return 3
 }

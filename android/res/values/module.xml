@@ -34,6 +34,7 @@
     <string name="module_system_dns">Use Tailscale DNS for all apps</string>
     <string name="module_system_dns_summary">Sends every app’s plain DNS (port 53) to your tailnet resolver, so apps can open MagicDNS names and use your tailnet’s DNS (for example an ad blocker). Needs Tailscale DNS. Android Private DNS set to a specific provider and apps with built-in DNS-over-HTTPS bypass it.</string>
     <string name="module_system_dns_not_applied">System-wide DNS is enabled but not applied while the daemon is stopped.</string>
+    <string name="module_system_dns_fallback">Your tailnet resolver is not answering, so apps use Android’s DNS for now. Tailscale DNS for all apps comes back automatically once it answers.</string>
     <string name="module_system_dns_enabled">System-wide DNS enabled</string>
     <string name="module_system_dns_disabled">System-wide DNS disabled</string>
     <string name="module_updates">Updates</string>
@@ -83,6 +84,7 @@
     <string name="status_dns">DNS</string>
     <string name="status_dns_all_apps">Tailscale for all apps</string>
     <string name="status_dns_not_applied">All apps (not applied)</string>
+    <string name="status_dns_fallback">Android DNS (tailnet resolver down)</string>
     <string name="status_mode">Mode</string>
     <string name="status_version">Module</string>
     <string name="status_warning">Warning</string>
@@ -133,6 +135,10 @@
     <string name="module_dns_vpn_private">Your resolver is a private address, reachable only through the tailnet or LAN, so many VPN apps cannot use it unless they let you set a custom DNS server.</string>
     <string name="module_dns_vpn_enabled">DNS inside other VPNs is redirected</string>
     <string name="module_dns_vpn_disabled">Other VPNs keep their own DNS</string>
+    <string name="module_dns_outage">Keep redirecting DNS when the tailnet resolver is down</string>
+    <string name="module_dns_outage_help">Off (recommended): if your tailnet resolver stops answering, apps use Android’s DNS until it answers again, so they keep working. On: DNS stays redirected and fails during the outage, so no query leaves the tailnet.</string>
+    <string name="module_dns_outage_enabled">DNS stays redirected during resolver outages</string>
+    <string name="module_dns_outage_disabled">Apps fall back to Android’s DNS during resolver outages</string>
     <string name="module_taildrop_mobile">Cancel incoming files on mobile data</string>
     <string name="module_taildrop_mobile_help">Incoming Taildrop files are cancelled automatically while the device uses mobile data (checked when a file starts and about every 10 seconds).</string>
     <string name="module_taildrop_mobile_enabled">Incoming files are cancelled on mobile data</string>

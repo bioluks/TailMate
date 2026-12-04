@@ -170,6 +170,17 @@ describe("module settings", () => {
     expect(root.textContent).not.toContain("Your resolver is a private address");
   });
 
+  it("explains the resolver-outage fallback instead of the stopped-daemon note", () => {
+    const down = { ...advanced, systemDns: { ...advanced.systemDns, applied: false, fallback: true },
+      advanced: { ...advanced.advanced, dnsOutage: "block" } };
+    const { root } = mount(down);
+    const notes = [...root.querySelectorAll("p.help")];
+    expect(visible(notes.find((p) => p.textContent?.startsWith("Your tailnet resolver is not answering")) ?? null)).toBe(true);
+    expect(visible(notes.find((p) => p.textContent?.startsWith("System-wide DNS is enabled but not applied")) ?? null)).toBe(false);
+    expect(root.textContent).toContain("Android DNS (tailnet resolver down)");
+    expect(root.querySelector<HTMLInputElement>('[data-switch="dns-outage"]')!.checked).toBe(true);
+  });
+
   it("hides the advanced card for older modules", () => {
     expect(visible(mount(running).root.querySelector('[data-switch="dns-vpn"]'))).toBe(false);
   });

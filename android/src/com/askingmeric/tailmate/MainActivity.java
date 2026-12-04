@@ -368,7 +368,8 @@ public final class MainActivity extends Activity {
         fact(R.string.status_taildrop, getString(s.taildropReceiverRunning ? R.string.module_running : R.string.module_stopped)
                 + " · " + s.taildropDirectory);
         if (s.hasSystemDns && s.systemDnsEnabled) fact(R.string.status_dns, getString(s.systemDnsApplied
-                ? R.string.status_dns_all_apps : R.string.status_dns_not_applied));
+                ? R.string.status_dns_all_apps : s.systemDnsFallback ? R.string.status_dns_fallback
+                : R.string.status_dns_not_applied));
         fact(R.string.status_mode, "native".equals(s.mode) ? "Native TUN" : "Userspace");
         fact(R.string.status_version, s.moduleVersion);
 

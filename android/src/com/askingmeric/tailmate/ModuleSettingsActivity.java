@@ -50,6 +50,7 @@ public final class ModuleSettingsActivity extends Activity {
     private Switch acceptDns;
     private Switch systemDns;
     private TextView systemDnsNotApplied;
+    private TextView systemDnsFallback;
     private TextView privateDnsState;
     private Button privateDnsOff;
     private TextView dnsBlocked;
@@ -63,6 +64,7 @@ public final class ModuleSettingsActivity extends Activity {
     private TextView scopeNoWork;
     private Switch dnsVpn;
     private TextView dnsVpnHelp;
+    private Switch dnsOutage;
     private Switch taildropMobile;
     private TextView runtimeFacts;
     private TextView stagedNote;
@@ -261,6 +263,7 @@ public final class ModuleSettingsActivity extends Activity {
                     wanted ? R.string.module_system_dns_enabled : R.string.module_system_dns_disabled);
         });
         systemDnsNotApplied = body(systemDnsCard, getString(R.string.module_system_dns_not_applied));
+        systemDnsFallback = body(systemDnsCard, getString(R.string.module_system_dns_fallback));
         systemDnsTarget = body(systemDnsCard, "");
         systemDnsVpn = body(systemDnsCard, "");
         privateDnsState = body(systemDnsCard, "");
@@ -339,6 +342,18 @@ public final class ModuleSettingsActivity extends Activity {
                     wanted ? R.string.module_dns_vpn_enabled : R.string.module_dns_vpn_disabled);
         });
 
+        LinearLayout outage = new LinearLayout(this);
+        outage.setOrientation(LinearLayout.VERTICAL);
+        outage.setPadding(0, dp(12), 0, 0);
+        advancedCard.addView(outage, new LinearLayout.LayoutParams(-1, -2));
+        dnsOutage = toggle(outage, R.string.module_dns_outage, R.string.module_dns_outage_help);
+        dnsOutage.setOnClickListener(view -> {
+            boolean wanted = dnsOutage.isChecked();
+            dnsOutage.setChecked(!wanted);
+            setAdvanced("dnsOutage", wanted ? "block" : "fallback",
+                    wanted ? R.string.module_dns_outage_enabled : R.string.module_dns_outage_disabled);
+        });
+
         LinearLayout mobile = new LinearLayout(this);
         mobile.setOrientation(LinearLayout.VERTICAL);
         mobile.setPadding(0, dp(12), 0, 0);
@@ -384,7 +399,8 @@ public final class ModuleSettingsActivity extends Activity {
         if (s.acceptDns != null) acceptDns.setChecked(s.acceptDns);
         systemDnsCard.setVisibility(s.hasSystemDns ? View.VISIBLE : View.GONE);
         systemDns.setChecked(s.systemDnsEnabled);
-        systemDnsNotApplied.setVisibility(s.systemDnsEnabled && !s.systemDnsApplied ? View.VISIBLE : View.GONE);
+        systemDnsNotApplied.setVisibility(s.systemDnsEnabled && !s.systemDnsApplied && !s.systemDnsFallback ? View.VISIBLE : View.GONE);
+        systemDnsFallback.setVisibility(s.systemDnsEnabled && s.systemDnsFallback ? View.VISIBLE : View.GONE);
         if (s.systemDnsTarget != null) systemDnsTarget.setText(getString(R.string.module_system_dns_target, s.systemDnsTarget));
         systemDnsTarget.setVisibility(s.systemDnsEnabled && s.systemDnsTarget != null ? View.VISIBLE : View.GONE);
         if (s.systemDnsVpn != null) systemDnsVpn.setText(getString("redirect".equals(s.dnsVpn)
@@ -432,6 +448,7 @@ public final class ModuleSettingsActivity extends Activity {
                 : getString(R.string.module_dns_vpn_target, s.systemDnsTarget));
         if (s.systemDnsPrivateResolver) help += " " + getString(R.string.module_dns_vpn_private);
         describe(dnsVpn, dnsVpnHelp, help);
+        dnsOutage.setChecked("block".equals(s.dnsOutage));
         taildropMobile.setChecked("refuse".equals(s.taildropMobile));
     }
 

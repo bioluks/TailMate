@@ -93,7 +93,7 @@ describe("parseRuntimeStatus", () => {
   });
 
   it("parses opt-in system-wide DNS state and tolerates older status", () => {
-    const empty = { target: null, privateResolver: false, vpn: null };
+    const empty = { fallback: false, target: null, privateResolver: false, vpn: null };
     expect(parseRuntimeStatus(JSON.stringify(running)).systemDns).toEqual({ enabled: false, applied: false, privateDns: null, ...empty });
     expect(parseRuntimeStatus(JSON.stringify(degraded)).systemDns).toEqual({ enabled: true, applied: false, privateDns: null, ...empty });
     const strict = { ...structuredClone(running), systemDns: { enabled: true, applied: true, privateDns: "hostname" } };
@@ -109,9 +109,17 @@ describe("parseRuntimeStatus", () => {
 
   it("parses the 4.1.0 resolver, VPN and advanced fields", () => {
     const model = parseRuntimeStatus(JSON.stringify(advanced));
-    expect(model.systemDns).toEqual({ enabled: true, applied: true, privateDns: "off", target: "100.64.0.6", privateResolver: true, vpn: "tun0" });
-    expect(model.advanced).toEqual({ dnsScope: "all", dnsVpn: "skip", taildropMobile: "allow", workProfile: true });
+    expect(model.systemDns).toEqual({ enabled: true, applied: true, fallback: false, privateDns: "off", target: "100.64.0.6", privateResolver: true, vpn: "tun0" });
+    expect(model.advanced).toEqual({ dnsScope: "all", dnsVpn: "skip", dnsOutage: "fallback", taildropMobile: "allow", workProfile: true });
     expect(model.controlURL).toBe("https://headscale.example.com");
+  });
+
+  it("parses the resolver-outage fallback state and setting", () => {
+    const down = { ...advanced, systemDns: { ...advanced.systemDns, applied: false, fallback: true },
+      advanced: { ...advanced.advanced, dnsOutage: "block" } };
+    const model = parseRuntimeStatus(JSON.stringify(down));
+    expect(model.systemDns).toMatchObject({ enabled: true, applied: false, fallback: true });
+    expect(model.advanced?.dnsOutage).toBe("block");
   });
 
   it("treats absent or null new fields as an older module", () => {
@@ -120,7 +128,7 @@ describe("parseRuntimeStatus", () => {
     const nulls = { ...advanced, systemDns: { enabled: true, applied: true, target: null, vpn: null } };
     expect(parseRuntimeStatus(JSON.stringify(nulls)).systemDns).toMatchObject({ target: null, vpn: null, privateResolver: false });
     const partial = { ...advanced, advanced: { dnsVpn: "redirect" } };
-    expect(parseRuntimeStatus(JSON.stringify(partial)).advanced).toEqual({ dnsScope: "all", dnsVpn: "redirect", taildropMobile: "allow", workProfile: false });
+    expect(parseRuntimeStatus(JSON.stringify(partial)).advanced).toEqual({ dnsScope: "all", dnsVpn: "redirect", dnsOutage: "fallback", taildropMobile: "allow", workProfile: false });
   });
 
   it.each([
@@ -129,8 +137,9 @@ describe("parseRuntimeStatus", () => {
     { taildrop: { directory: "/sdcard/Download", receiver: "unhealthy" } },
     { diagnostics: [{ code: "x", severity: "fatal", message: "bad" }] },
     { tailscale: { BackendState: "Running", Health: [42] } },
-    { advanced: { dnsScope: "everyone" } }, { advanced: { dnsVpn: true } }, { advanced: { workProfile: "yes" } }, { advanced: [] },
+    { advanced: { dnsScope: "everyone" } }, { advanced: { dnsVpn: true } }, { advanced: { dnsOutage: "ignore" } }, { advanced: { workProfile: "yes" } }, { advanced: [] },
     { systemDns: { enabled: true, applied: true, target: 6 } }, { systemDns: { enabled: true, applied: true, privateResolver: "yes" } },
+    { systemDns: { enabled: true, applied: false, fallback: "yes" } },
   ])("rejects malformed schema fields: %j", (change) => {
     expect(() => parseRuntimeStatus(JSON.stringify({ ...advanced, ...change }))).toThrow("Invalid runtime status");
   });

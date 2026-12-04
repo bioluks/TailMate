@@ -31,6 +31,8 @@ final class ModuleStatus {
     final boolean hasSystemDns;
     final boolean systemDnsEnabled;
     final boolean systemDnsApplied;
+    /** systemDns.fallback: the redirect is lifted while the tailnet resolver does not answer. */
+    final boolean systemDnsFallback;
     /** Android Private DNS mode: off, opportunistic, hostname, or null when unreported. */
     final String privateDns;
     /** systemDns.target: IPv4 resolver the redirect uses, or null. */
@@ -44,6 +46,8 @@ final class ModuleStatus {
     final String dnsScope;
     /** skip or redirect. */
     final String dnsVpn;
+    /** fallback or block. */
+    final String dnsOutage;
     /** allow or refuse. */
     final String taildropMobile;
     final boolean workProfile;
@@ -96,6 +100,7 @@ final class ModuleStatus {
         hasSystemDns = systemDns != null;
         systemDnsEnabled = systemDns != null && systemDns.optBoolean("enabled");
         systemDnsApplied = systemDns != null && systemDns.optBoolean("applied");
+        systemDnsFallback = systemDns != null && systemDns.optBoolean("fallback");
         privateDns = text(systemDns, "privateDns");
         systemDnsTarget = text(systemDns, "target");
         systemDnsPrivateResolver = systemDns != null && systemDns.optBoolean("privateResolver");
@@ -104,6 +109,7 @@ final class ModuleStatus {
         hasAdvanced = advanced != null;
         dnsScope = oneOf(text(advanced, "dnsScope"), "all", "all", "personal", "work");
         dnsVpn = oneOf(text(advanced, "dnsVpn"), "skip", "skip", "redirect");
+        dnsOutage = oneOf(text(advanced, "dnsOutage"), "fallback", "fallback", "block");
         taildropMobile = oneOf(text(advanced, "taildropMobile"), "allow", "allow", "refuse");
         workProfile = advanced != null && advanced.optBoolean("workProfile");
         JSONObject taildrop = state.getJSONObject("taildrop");

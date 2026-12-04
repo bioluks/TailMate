@@ -83,7 +83,9 @@ function facts(status: RuntimeStatus): [string, string][] {
   if (status.ipv6) rows.push(["IPv6", status.ipv6]);
   rows.push(["Taildrop", `${running(status.taildrop.receiver)} · ${status.taildrop.directory}`]);
   if (status.systemDns?.enabled) {
-    rows.push(["DNS", status.systemDns.applied ? t("Tailscale for all apps", "所有应用使用 Tailscale") : t("All apps (not applied)", "所有应用（未生效）")]);
+    rows.push(["DNS", status.systemDns.applied ? t("Tailscale for all apps", "所有应用使用 Tailscale")
+      : status.systemDns.fallback ? t("Android DNS (tailnet resolver down)", "Android DNS（tailnet 解析器不可用）")
+      : t("All apps (not applied)", "所有应用（未生效）")]);
   }
   rows.push([t("Mode", "模式"), status.mode === "native" ? "Native TUN" : "Userspace"]);
   rows.push([t("Module", "模块"), status.moduleVersion]);
@@ -170,9 +172,10 @@ export function buildUI(root: HTMLElement): UI {
     "Sends every app's plain DNS (port 53) to your tailnet resolver, so apps can open MagicDNS names and use your tailnet's DNS (for example an ad blocker). Needs Tailscale DNS. Android Private DNS set to a specific provider and apps with built-in DNS-over-HTTPS bypass it.",
     "将所有应用的普通 DNS（53 端口）发送到你的 tailnet 解析器，使应用能打开 MagicDNS 名称并使用 tailnet 的 DNS（例如广告拦截）。需要开启 Tailscale DNS。设为指定提供商的 Android 私人 DNS 和内置 DNS-over-HTTPS 的应用会绕过此设置。"));
   const notApplied = help(t("System-wide DNS is enabled but not applied while the daemon is stopped.", "系统级 DNS 已启用，但守护进程停止时不会生效。"));
+  const fallbackNote = help(t("Your tailnet resolver is not answering, so apps use Android's DNS for now. Tailscale DNS for all apps comes back automatically once it answers.", "你的 tailnet 解析器没有响应，应用暂时使用 Android 的 DNS。解析器恢复响应后会自动重新让所有应用使用 Tailscale DNS。"));
   const privateState = help("");
   const privateOff = button("private-dns-off", t("Turn Private DNS off", "关闭私人 DNS"));
-  const systemBlock = h("div", { class: "sub-block" }, systemDns.row, notApplied, privateState, privateOff);
+  const systemBlock = h("div", { class: "sub-block" }, systemDns.row, notApplied, fallbackNote, privateState, privateOff);
   const dns = card("DNS", dnsBlocked, acceptDns.row, systemBlock);
 
   const runtimeFacts = h("dl", { class: "facts" });
@@ -197,6 +200,9 @@ export function buildUI(root: HTMLElement): UI {
   const scopePersonal = radio("dnsScope", "personal", t("Personal profile only (skip work profile)", "仅个人资料（跳过工作资料）"));
   const scopeWork = radio("dnsScope", "work", t("Work profile only", "仅工作资料"));
   const vpnRedirect = switchRow("dns-vpn", t("Redirect DNS inside other VPNs", "在其他 VPN 内重定向 DNS"), "");
+  const outageBlock = switchRow("dns-outage", t("Keep redirecting DNS when the tailnet resolver is down", "tailnet 解析器不可用时仍重定向 DNS"), t(
+    "Off (recommended): if your tailnet resolver stops answering, apps use Android's DNS until it answers again, so they keep working. On: DNS stays redirected and fails during the outage, so no query leaves the tailnet.",
+    "关闭（推荐）：tailnet 解析器停止响应时，应用暂时使用 Android 的 DNS，直到解析器恢复，应用可继续工作。开启：DNS 保持重定向，故障期间解析会失败，查询不会离开 tailnet。"));
   const mobileRefuse = switchRow("taildrop-mobile", t("Cancel incoming files on mobile data", "使用移动数据时取消接收文件"), t(
     "Checked when a file starts and about every 10 seconds; files are cancelled while the default network is cellular.",
     "在文件开始传输时及之后约每 10 秒检查一次；默认网络为移动数据时会取消接收。"));
@@ -208,7 +214,7 @@ export function buildUI(root: HTMLElement): UI {
       h("legend", { class: "switch-title" }, t("DNS scope", "DNS 范围")),
       help(t("Which Android profiles “Use Tailscale DNS for all apps” redirects.", "“让所有应用使用 Tailscale DNS”重定向哪些 Android 用户资料。")),
       scopeAll.row, scopePersonal.row, scopeWork.row),
-    vpnRedirect.row, mobileRefuse.row);
+    vpnRedirect.row, outageBlock.row, mobileRefuse.row);
 
   const language = h("select", { "data-language": "", "aria-label": t("Language", "语言") },
     h("option", { value: "en" }, "English"), h("option", { value: "zh-CN" }, "简体中文"));
@@ -270,6 +276,8 @@ export function buildUI(root: HTMLElement): UI {
     show(scopeWork.row, settings.workProfile || settings.dnsScope === "work");
     setChecked(vpnRedirect.input, settings.dnsVpn === "redirect");
     allow(vpnRedirect.input, true);
+    setChecked(outageBlock.input, settings.dnsOutage === "block");
+    allow(outageBlock.input, true);
     const target = status.systemDns?.target;
     let vpnHelp = t(
       `Off (recommended): apps routed through another VPN keep that VPN's DNS. Tailnet names then resolve only if the VPN's DNS server is your tailnet resolver${target ? ` (${target})` : ""}.`,
@@ -337,7 +345,8 @@ export function buildUI(root: HTMLElement): UI {
       if (system) {
         setChecked(systemDns.input, system.enabled);
         allow(systemDns.input, !blocked);
-        show(notApplied, system.enabled && !system.applied);
+        show(notApplied, system.enabled && !system.applied && !system.fallback);
+        show(fallbackNote, system.enabled && system.fallback);
         show(privateState, system.privateDns !== null);
         const mode = system.privateDns === "hostname" ? t("specific provider (bypasses system-wide DNS)", "指定提供商（会绕过系统级 DNS）")
           : system.privateDns === "off" ? t("off", "关闭") : t("automatic (compatible)", "自动（兼容）");

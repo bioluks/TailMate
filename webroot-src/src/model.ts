@@ -18,11 +18,13 @@ export interface RuntimeComponents {
 
 export type DnsScope = "all" | "personal" | "work";
 export type DnsVpn = "skip" | "redirect";
+export type DnsOutage = "fallback" | "block";
 export type TaildropMobile = "allow" | "refuse";
 
 export interface AdvancedSettings {
   dnsScope: DnsScope;
   dnsVpn: DnsVpn;
+  dnsOutage: DnsOutage;
   taildropMobile: TaildropMobile;
   workProfile: boolean;
 }
@@ -30,6 +32,8 @@ export interface AdvancedSettings {
 export interface SystemDns {
   enabled: boolean;
   applied: boolean;
+  /** The redirect is lifted because the tailnet resolver does not answer. */
+  fallback: boolean;
   privateDns: "off" | "opportunistic" | "hostname" | null;
   /** IPv4 resolver the redirect targets; null when unknown or unreported. */
   target: string | null;
@@ -113,9 +117,11 @@ function parseSystemDns(raw: unknown): SystemDns | null {
   const privateDns = raw.privateDns;
   if (privateDns !== undefined && privateDns !== "off" && privateDns !== "opportunistic" && privateDns !== "hostname") invalid();
   if (raw.privateResolver !== undefined && typeof raw.privateResolver !== "boolean") invalid();
+  if (raw.fallback !== undefined && typeof raw.fallback !== "boolean") invalid();
   return {
     enabled: raw.enabled,
     applied: raw.applied,
+    fallback: raw.fallback === true,
     privateDns: privateDns ?? null,
     target: optionalString(raw.target) || null,
     privateResolver: raw.privateResolver === true,
@@ -130,6 +136,7 @@ function parseAdvanced(raw: unknown): AdvancedSettings | null {
   return {
     dnsScope: oneOf(raw.dnsScope, ["all", "personal", "work"] as const, "all"),
     dnsVpn: oneOf(raw.dnsVpn, ["skip", "redirect"] as const, "skip"),
+    dnsOutage: oneOf(raw.dnsOutage, ["fallback", "block"] as const, "fallback"),
     taildropMobile: oneOf(raw.taildropMobile, ["allow", "refuse"] as const, "allow"),
     workProfile: raw.workProfile === true,
   };

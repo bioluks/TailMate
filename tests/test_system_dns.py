@@ -234,6 +234,14 @@ class SystemDnsTests(RuntimeHarness):
                                'with_control_lock system_dns_sync'],
                               env=dict(self.env, TM_LOCK_TIMEOUT='10'), capture_output=True, text=True, timeout=20)
 
+    def watch(self, failures):
+        # One resolver-watch pass as the supervisor runs it; returns the exit status.
+        return subprocess.run(['/bin/sh', '-c', '. "$BUNDLE_DIR/tailscale/scripts/common.sh"; '
+                               '. "$BUNDLE_DIR/tailscale/scripts/system-dns.sh"; '
+                               f'with_control_lock system_dns_watch {failures}'],
+                              env=dict(self.env, TM_LOCK_TIMEOUT='10'), capture_output=True, text=True,
+                              timeout=20).returncode
+
     def fake_interface(self, name, flags='0x1091'):
         net = self.root / 'sys-net'
         (net / name).mkdir(parents=True, exist_ok=True)
@@ -243,8 +251,9 @@ class SystemDnsTests(RuntimeHarness):
     def test_advanced_defaults_are_reported(self):
         self.start()
         status = self.status()
-        self.assertEqual({'dnsScope': 'all', 'dnsVpn': 'skip', 'taildropMobile': 'allow',
+        self.assertEqual({'dnsScope': 'all', 'dnsVpn': 'skip', 'dnsOutage': 'fallback', 'taildropMobile': 'allow',
                           'workProfile': False}, status['advanced'])
+        self.assertFalse(status['systemDns']['fallback'])
         self.assertEqual('100.64.0.6', status['systemDns']['target'])
         self.assertTrue(status['systemDns']['privateResolver'])
         self.assertIsNone(status['systemDns']['vpn'])
@@ -252,22 +261,22 @@ class SystemDnsTests(RuntimeHarness):
 
     def test_set_advanced_validates_and_persists_privately(self):
         for line in ['dnsScope=everyone', 'dnsVpn=', 'unknown=1', 'dnsScope', 'taildropMobile=refuse\nx=1',
-                     'dnsScope=all;touch /tmp/INJECTED']:
+                     'dnsScope=all;touch /tmp/INJECTED', 'dnsOutage=ignore']:
             with self.subTest(line=line):
                 self.assertEqual(2, self.set_advanced(line).returncode)
         self.assertFalse((self.state / 'config/advanced.conf').exists())
-        for line in ['dnsScope=work', 'dnsVpn=redirect', 'taildropMobile=refuse', 'dnsScope=personal']:
+        for line in ['dnsScope=work', 'dnsVpn=redirect', 'taildropMobile=refuse', 'dnsScope=personal', 'dnsOutage=block']:
             result = self.set_advanced(line)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual('Saved\n', result.stdout)
         stored = self.state / 'config/advanced.conf'
-        self.assertEqual(['dnsVpn=redirect', 'taildropMobile=refuse', 'dnsScope=personal'],
+        self.assertEqual(['dnsVpn=redirect', 'taildropMobile=refuse', 'dnsScope=personal', 'dnsOutage=block'],
                          stored.read_text().splitlines())
         self.assertEqual(0o600, stored.stat().st_mode & 0o777)
         self.assertNotIn('dnsScope', (self.state / 'config/module.conf').read_text())
         (self.root / 'work-profile').touch()
         self.start()
-        self.assertEqual({'dnsScope': 'personal', 'dnsVpn': 'redirect', 'taildropMobile': 'refuse',
+        self.assertEqual({'dnsScope': 'personal', 'dnsVpn': 'redirect', 'dnsOutage': 'block', 'taildropMobile': 'refuse',
                           'workProfile': True}, self.status()['advanced'])
 
     def test_malformed_advanced_file_falls_back_to_defaults(self):
@@ -412,6 +421,98 @@ class SystemDnsTests(RuntimeHarness):
         self.assertNotIn('upstream-health', codes)
         self.assertEqual('info', codes['android-system-dns'])
         self.assertEqual('running', status['lifecycle'])
+
+    def assert_redirected(self):
+        self.assertIn('-p udp --dport 53 -j DNAT --to-destination 100.64.0.6:53', self.rules())
+        self.assertIn('-p udp --dport 53 -j TM_SYSDNS', self.jumps())
+
+    def test_silent_resolver_falls_back_after_two_probes_and_restores(self):
+        self.start()
+        self.assertEqual(0, self.run_command('enable-system-dns').returncode)
+        self.assert_redirected()
+        self.assertEqual(0, self.watch(0))
+
+        (self.root / 'dns-probe-fail').touch()
+        # One lost reply keeps the redirect; the second consecutive failure lifts it.
+        self.assertEqual(3, self.watch(0))
+        self.assert_redirected()
+        self.assertEqual(3, self.watch(1))
+        self.assert_absent()
+        self.assertFalse(any('SNAT' in rule for rule in self.rules('nat', 'POSTROUTING')))
+        self.assertTrue((self.state / 'system-dns-enabled').exists())
+        status = self.status()
+        self.assertEqual((True, False), self.dns_state(status))
+        self.assertTrue(status['systemDns']['fallback'])
+        codes = {item['code']: item['severity'] for item in status['diagnostics']}
+        self.assertEqual('warning', codes['system-dns-fallback'])
+        self.assertNotIn('system-dns-inactive', codes)
+        # Maintenance does not re-install rules that point at a dead resolver.
+        self.assertEqual(0, self.maintain().returncode)
+        self.assert_absent()
+        self.assertEqual(3, self.watch(2))
+        self.assert_absent()
+
+        (self.root / 'dns-probe-fail').unlink()
+        self.assertEqual(0, self.watch(3))
+        self.assert_redirected()
+        status = self.status()
+        self.assertEqual((True, True), self.dns_state(status))
+        self.assertFalse(status['systemDns']['fallback'])
+        log = (self.state / 'logs/supervisor.log').read_text()
+        self.assertIn('Tailnet resolver 100.64.0.6 is not answering', log)
+        self.assertIn('system-wide DNS is restored', log)
+
+    def test_block_mode_keeps_redirect_during_resolver_outage(self):
+        self.start()
+        self.assertEqual(0, self.set_advanced('dnsOutage=block').returncode)
+        self.assertEqual(0, self.run_command('enable-system-dns').returncode)
+        (self.root / 'dns-probe-fail').touch()
+
+        for failures in range(3):
+            self.assertEqual(0, self.watch(failures))
+        self.assert_redirected()
+        self.assertEqual((True, True), self.dns_state(self.status()))
+
+    def test_switching_to_block_restores_a_lifted_redirect(self):
+        self.start()
+        self.assertEqual(0, self.run_command('enable-system-dns').returncode)
+        (self.root / 'dns-probe-fail').touch()
+        self.watch(0)
+        self.watch(1)
+        self.assert_absent()
+
+        # Block mode never keeps the redirect lifted: saving it re-applies the
+        # rules right away instead of waiting for the next maintenance pass.
+        (self.root / 'dns-probe-fail').unlink()
+        result = self.set_advanced('dnsOutage=block')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_redirected()
+        self.assertFalse(self.status()['systemDns']['fallback'])
+
+    def test_start_with_silent_resolver_falls_back_instead_of_failing(self):
+        self.start()
+        self.assertEqual(0, self.run_command('enable-system-dns').returncode)
+        (self.root / 'dns-probe-fail').touch()
+
+        self.assertEqual(0, self.run_command('restart').returncode)
+
+        self.assert_absent()
+        status = self.status()
+        self.assertTrue(status['systemDns']['fallback'])
+        self.assertEqual('running', status['lifecycle'])
+
+    def test_disable_clears_the_fallback_state(self):
+        self.start()
+        self.assertEqual(0, self.run_command('enable-system-dns').returncode)
+        (self.root / 'dns-probe-fail').touch()
+        self.watch(0)
+        self.watch(1)
+        self.assertTrue((self.state / 'run/system-dns-fallback').exists())
+
+        self.assertEqual(0, self.run_command('disable-system-dns').returncode)
+        self.assertFalse((self.state / 'run/system-dns-fallback').exists())
+        self.assertEqual((False, False), self.dns_state(self.status()))
+        self.assertFalse(self.status()['systemDns']['fallback'])
 
 
 if __name__ == '__main__':

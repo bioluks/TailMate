@@ -344,6 +344,18 @@ describe("module settings", () => {
     expect(document.querySelector<HTMLInputElement>('input[name="dnsScope"][value="all"]')!.checked).toBe(true);
   });
 
+  it("saves the resolver-outage mode from its switch", async () => {
+    await boot(advanced);
+    await openSettings();
+    vi.mocked(exec).mockClear();
+    const updated = { ...advanced, advanced: { ...advanced.advanced, dnsOutage: "block" } };
+    vi.mocked(exec).mockResolvedValueOnce(result("Saved")).mockResolvedValueOnce(result(JSON.stringify(updated)));
+    flip(toggle("dns-outage"));
+    await settled();
+    expect(vi.mocked(exec).mock.calls[0]![0]).toMatch(/^printf '%s\\n' 'dnsOutage=block' \| .* set-advanced$/);
+    expect(toggle("dns-outage").checked).toBe(true);
+  });
+
   it("checks and prepares engines through fixed actions without applying automatically", async () => {
     await boot();
     await openSettings();

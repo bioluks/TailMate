@@ -179,6 +179,7 @@ load_advanced() {
   ADVANCED_DNS_SCOPE=all
   ADVANCED_DNS_VPN=skip
   ADVANCED_TAILDROP_MOBILE=allow
+  ADVANCED_DNS_OUTAGE=fallback
   [ -f "$ADVANCED_FILE" ] && [ ! -L "$ADVANCED_FILE" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     key=${line%%=*}
@@ -189,6 +190,7 @@ load_advanced() {
       dnsScope) ADVANCED_DNS_SCOPE=$value ;;
       dnsVpn) ADVANCED_DNS_VPN=$value ;;
       taildropMobile) ADVANCED_TAILDROP_MOBILE=$value ;;
+      dnsOutage) ADVANCED_DNS_OUTAGE=$value ;;
     esac
   done < "$ADVANCED_FILE"
   return 0
@@ -199,6 +201,7 @@ advanced_valid() {
     dnsScope=all | dnsScope=personal | dnsScope=work) return 0 ;;
     dnsVpn=skip | dnsVpn=redirect) return 0 ;;
     taildropMobile=allow | taildropMobile=refuse) return 0 ;;
+    dnsOutage=fallback | dnsOutage=block) return 0 ;;
   esac
   return 1
 }
