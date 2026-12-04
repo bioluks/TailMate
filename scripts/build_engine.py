@@ -14,12 +14,12 @@ import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.104.7"
-REVISION = "cbc74fe48ef1b1649f69a4d9a602319427e25102"
+VERSION = "1.106.4"
+REVISION = "495fc46e0376ace00c2c941cafd9d43a7be01e73"
 SOURCE_URL = f"https://github.com/tailscale/tailscale/archive/refs/tags/v{VERSION}.tar.gz"
-SOURCE_SHA256 = "fa1c922b33d0f6db6b073800d7a62fa84081323d247b21547c63a98ed7ecac14"
+SOURCE_SHA256 = "6bfa4ff98d97323bce5d6628b02263f6aa01ca9e956bcea1483ac8f68165a66b"
 TOOLCHAIN = "go1.27.4"
-COMPATIBILITY = "android-compat-2"
+COMPATIBILITY = "android-compat-3"
 BUILD_TAGS = "ts_omit_clientupdate"
 TEST_PACKAGES = ("./net/netmon", "./net/dnscache", "./feature/androiddns", "./net/dns", "./cmd/tailscale", "./feature/taildrop")
 LOCK = ROOT / "engine" / "engine-build.json"

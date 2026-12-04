@@ -89,14 +89,15 @@ index 668166d..bdf9eb1 100644
  		return 0, m.redactAndLogError("Copy", err)
  	}
 diff --git a/feature/taildrop/send_test.go b/feature/taildrop/send_test.go
-index c1def2a..8fd0957 100644
+index 0c9f37b..ff1c820 100644
 --- a/feature/taildrop/send_test.go
 +++ b/feature/taildrop/send_test.go
-@@ -4,10 +4,15 @@
+@@ -4,11 +4,16 @@
  package taildrop
  
  import (
 +	"errors"
+ 	"fmt"
 +	"io"
  	"os"
  	"path/filepath"
@@ -108,7 +109,7 @@ index c1def2a..8fd0957 100644
  
  	"tailscale.com/tstime"
  	"tailscale.com/util/must"
-@@ -67,3 +72,110 @@ func TestPutFile(t *testing.T) {
+@@ -102,3 +107,110 @@ func TestPutFile(t *testing.T) {
  		})
  	}
  }

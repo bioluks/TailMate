@@ -1,0 +1,531 @@
+diff --git a/net/netmon/androidroute_linux.go b/net/netmon/androidroute_linux.go
+new file mode 100644
+index 0000000..fc297de
+--- /dev/null
++++ b/net/netmon/androidroute_linux.go
+@@ -0,0 +1,268 @@
++// Copyright (c) Tailscale Inc & contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++//go:build !android
++
++package netmon
++
++import (
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"net"
++	"os"
++	"sync"
++
++	"github.com/jsimonetti/rtnetlink"
++	"github.com/mdlayher/netlink"
++	"golang.org/x/sys/unix"
++)
++
++// Android leaves the main table without a default route. Each network has
++// its own table, and netd's policy rules pick the table for every socket:
++// unmarked traffic of an app or of root reaches the system default network
++// through a rule like "fwmark 0x0/0xffff iif lo uidrange 0-2147483647 lookup
++// wlan0". A dump of all tables lists them in kernel hash order instead, so the
++// first default route found there can belong to a network Android does not
++// use for internet traffic, such as a car's local-only Wi-Fi joined by
++// Android Auto. Binding every socket to it cuts the node off the tailnet.
++
++// onAndroidRuntime reports whether this Linux binary runs on Android, where
++// /dev/__properties__ (the bionic property area) exists.
++var onAndroidRuntime = sync.OnceValue(func() bool {
++	_, err := os.Stat("/dev/__properties__")
++	return err == nil
++})
++
++// policyRule is the subset of an IPv4 FIB rule needed to decide whether it
++// applies to an unmarked socket of a local process.
++type policyRule struct {
++	priority uint32
++	table    uint32
++	action   uint8
++	invert   bool
++	mark     uint32
++	mask     uint32
++	hasMark  bool
++	iif      string
++	oif      string
++	uidStart uint32
++	uidEnd   uint32
++	hasUID   bool
++	// suppressPrefix is the suppress_prefixlength value; -1 when unset.
++	suppressPrefix int64
++	// unsupported is set for selectors this evaluation does not model
++	// (source, destination, TOS, protocol, ports, tunnel id, l3mdev, goto).
++	unsupported bool
++}
++
++// parsePolicyRule decodes an RTM_NEWRULE payload: struct fib_rule_hdr
++// followed by FRA_* attributes.
++func parsePolicyRule(data []byte) (policyRule, error) {
++	const hdrLen = 12
++	if len(data) < hdrLen {
++		return policyRule{}, fmt.Errorf("short rule message: %d bytes", len(data))
++	}
++	r := policyRule{
++		table:          uint32(data[4]),
++		action:         data[7],
++		invert:         binary.NativeEndian.Uint32(data[8:12])&unix.FIB_RULE_INVERT != 0,
++		suppressPrefix: -1,
++		unsupported:    data[1] != 0 || data[2] != 0 || data[3] != 0,
++	}
++	ad, err := netlink.NewAttributeDecoder(data[hdrLen:])
++	if err != nil {
++		return policyRule{}, err
++	}
++	for ad.Next() {
++		switch ad.Type() {
++		case unix.FRA_PRIORITY:
++			r.priority = ad.Uint32()
++		case unix.FRA_TABLE:
++			r.table = ad.Uint32()
++		case unix.FRA_FWMARK:
++			r.mark = ad.Uint32()
++			r.hasMark = true
++		case unix.FRA_FWMASK:
++			r.mask = ad.Uint32()
++		case unix.FRA_IIFNAME:
++			r.iif = ad.String()
++		case unix.FRA_OIFNAME:
++			r.oif = ad.String()
++		case unix.FRA_UID_RANGE:
++			// struct fib_rule_uid_range { __u32 start; __u32 end; }
++			b := ad.Bytes()
++			if len(b) < 8 {
++				return policyRule{}, fmt.Errorf("short uid range: %d bytes", len(b))
++			}
++			r.uidStart = binary.NativeEndian.Uint32(b[0:4])
++			r.uidEnd = binary.NativeEndian.Uint32(b[4:8])
++			r.hasUID = true
++		case unix.FRA_SUPPRESS_PREFIXLEN:
++			if v := ad.Uint32(); v != ^uint32(0) {
++				r.suppressPrefix = int64(v)
++			}
++		case unix.FRA_SRC, unix.FRA_DST, unix.FRA_GOTO, unix.FRA_TUN_ID,
++			unix.FRA_L3MDEV, unix.FRA_IP_PROTO, unix.FRA_SPORT_RANGE, unix.FRA_DPORT_RANGE:
++			r.unsupported = true
++		}
++	}
++	if err := ad.Err(); err != nil {
++		return policyRule{}, err
++	}
++	if r.hasMark && !hasAttr(data[hdrLen:], unix.FRA_FWMASK) {
++		r.mask = ^uint32(0)
++	}
++	return r, nil
++}
++
++func hasAttr(b []byte, typ uint16) bool {
++	ad, err := netlink.NewAttributeDecoder(b)
++	if err != nil {
++		return false
++	}
++	for ad.Next() {
++		if ad.Type() == typ {
++			return true
++		}
++	}
++	return false
++}
++
++// matchesLocal reports whether r applies to an unmarked socket of uid that is
++// not bound to an interface, as the kernel evaluates locally generated packets
++// (input interface lo, no output interface yet).
++func (r policyRule) matchesLocal(uid uint32) bool {
++	if r.unsupported || r.invert || r.oif != "" {
++		return false
++	}
++	if r.iif != "" && r.iif != "lo" {
++		return false
++	}
++	if r.hasMark && r.mark&r.mask != 0 {
++		return false
++	}
++	if r.hasUID && (uid < r.uidStart || uid > r.uidEnd) {
++		return false
++	}
++	return true
++}
++
++var errAndroidPolicyUnresolved = errors.New("android policy routing selects no default route")
++
++// androidDefaultRouteFrom walks rules in priority order, as the kernel does,
++// and returns the first default route reached for an unmarked socket of uid.
++// Tailscale interfaces are skipped: the result must be a physical uplink.
++func androidDefaultRouteFrom(rules []policyRule, routes []rtnetlink.RouteMessage, uid uint32,
++	interfaceByIndex func(int) (*net.Interface, error)) (DefaultRouteDetails, error) {
++	ordered := make([]policyRule, 0, len(rules))
++	ordered = append(ordered, rules...)
++	// The kernel keeps rules sorted by priority; the dump is too, but do not rely on it.
++	for i := 1; i < len(ordered); i++ {
++		for j := i; j > 0 && ordered[j].priority < ordered[j-1].priority; j-- {
++			ordered[j], ordered[j-1] = ordered[j-1], ordered[j]
++		}
++	}
++	for _, rule := range ordered {
++		if !rule.matchesLocal(uid) {
++			continue
++		}
++		switch rule.action {
++		case unix.FR_ACT_TO_TBL:
++		case unix.FR_ACT_NOP:
++			continue
++		case unix.FR_ACT_BLACKHOLE, unix.FR_ACT_UNREACHABLE, unix.FR_ACT_PROHIBIT:
++			return DefaultRouteDetails{}, errAndroidPolicyUnresolved
++		default:
++			continue
++		}
++		if rule.suppressPrefix >= 0 {
++			// A default route has prefix length 0, which suppress_prefixlength
++			// of 0 or more always suppresses.
++			continue
++		}
++		if d, ok := defaultRouteInTable(routes, rule.table, interfaceByIndex); ok {
++			return d, nil
++		}
++	}
++	return DefaultRouteDetails{}, errAndroidPolicyUnresolved
++}
++
++func defaultRouteInTable(routes []rtnetlink.RouteMessage, table uint32,
++	interfaceByIndex func(int) (*net.Interface, error)) (DefaultRouteDetails, bool) {
++	var best DefaultRouteDetails
++	var bestMetric uint32
++	found := false
++	for _, rm := range routes {
++		routeTable := rm.Attributes.Table
++		if routeTable == 0 {
++			routeTable = uint32(rm.Table)
++		}
++		if routeTable != table || rm.Family != unix.AF_INET || rm.DstLength != 0 ||
++			rm.Type != unix.RTN_UNICAST || rm.Attributes.OutIface == 0 {
++			continue
++		}
++		iface, err := interfaceByIndex(int(rm.Attributes.OutIface))
++		if err != nil || isTailscaleInterface(iface.Name, nil) {
++			continue
++		}
++		if !found || rm.Attributes.Priority < bestMetric {
++			best = DefaultRouteDetails{InterfaceName: iface.Name, InterfaceIndex: iface.Index}
++			bestMetric = rm.Attributes.Priority
++			found = true
++		}
++	}
++	return best, found
++}
++
++// androidDefaultRoute returns the uplink of Android's default network for
++// this process, from the kernel's IPv4 policy rules and route tables.
++func androidDefaultRoute() (DefaultRouteDetails, error) {
++	c, err := netlink.Dial(unix.NETLINK_ROUTE, nil)
++	if err != nil {
++		return DefaultRouteDetails{}, fmt.Errorf("androidDefaultRoute: Dial: %w", err)
++	}
++	defer c.Close()
++	ruleMsgs, err := dumpIPv4(c, unix.RTM_GETRULE)
++	if err != nil {
++		return DefaultRouteDetails{}, fmt.Errorf("androidDefaultRoute: rules: %w", err)
++	}
++	routeMsgs, err := dumpIPv4(c, unix.RTM_GETROUTE)
++	if err != nil {
++		return DefaultRouteDetails{}, fmt.Errorf("androidDefaultRoute: routes: %w", err)
++	}
++	rules := make([]policyRule, 0, len(ruleMsgs))
++	for _, m := range ruleMsgs {
++		if m.Header.Type != unix.RTM_NEWRULE {
++			continue
++		}
++		rule, err := parsePolicyRule(m.Data)
++		if err != nil {
++			return DefaultRouteDetails{}, fmt.Errorf("androidDefaultRoute: rule: %w", err)
++		}
++		rules = append(rules, rule)
++	}
++	routes := make([]rtnetlink.RouteMessage, 0, len(routeMsgs))
++	for _, m := range routeMsgs {
++		if m.Header.Type != unix.RTM_NEWROUTE {
++			continue
++		}
++		var rm rtnetlink.RouteMessage
++		if err := rm.UnmarshalBinary(m.Data); err != nil {
++			continue
++		}
++		routes = append(routes, rm)
++	}
++	return androidDefaultRouteFrom(rules, routes, uint32(os.Getuid()), net.InterfaceByIndex)
++}
++
++// dumpIPv4 requests a full IPv4 dump. struct rtmsg and struct fib_rule_hdr
++// are both 12 bytes with the address family first.
++func dumpIPv4(c *netlink.Conn, typ uint16) ([]netlink.Message, error) {
++	req := make([]byte, 12)
++	req[0] = unix.AF_INET
++	return c.Execute(netlink.Message{
++		Header: netlink.Header{Type: netlink.HeaderType(typ), Flags: netlink.Request | netlink.Dump},
++		Data:   req,
++	})
++}
+diff --git a/net/netmon/androidroute_linux_test.go b/net/netmon/androidroute_linux_test.go
+new file mode 100644
+index 0000000..c3718fe
+--- /dev/null
++++ b/net/netmon/androidroute_linux_test.go
+@@ -0,0 +1,182 @@
++// Copyright (c) Tailscale Inc & contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++//go:build !android
++
++package netmon
++
++import (
++	"encoding/binary"
++	"errors"
++	"net"
++	"testing"
++
++	"github.com/jsimonetti/rtnetlink"
++	"github.com/mdlayher/netlink"
++	"golang.org/x/sys/unix"
++)
++
++// Interfaces and tables as on an Android 16 phone (netd numbering).
++const (
++	testWlan    = 30
++	testCell    = 31
++	testDummy   = 2
++	testTS      = 27
++	tableWlan   = 1024
++	tableCell   = 1015
++	tableDummy  = 1002
++	tableLegacy = 99
++)
++
++func testInterfaces(idx int) (*net.Interface, error) {
++	switch idx {
++	case testWlan:
++		return &net.Interface{Index: idx, Name: "wlan0"}, nil
++	case testCell:
++		return &net.Interface{Index: idx, Name: "rmnet_data1"}, nil
++	case testDummy:
++		return &net.Interface{Index: idx, Name: "dummy0"}, nil
++	case testTS:
++		return &net.Interface{Index: idx, Name: "tailscale0"}, nil
++	}
++	return nil, errors.New("no such interface")
++}
++
++func defaultVia(table, oif uint32) rtnetlink.RouteMessage {
++	return rtnetlink.RouteMessage{Family: unix.AF_INET, Table: unix.RT_TABLE_COMPAT, Type: unix.RTN_UNICAST,
++		Attributes: rtnetlink.RouteAttributes{Table: table, OutIface: oif, Gateway: net.IPv4(192, 0, 2, 1)}}
++}
++
++// androidRoutes lists Wi-Fi's table first, as a dump of all tables does
++// (tables hash by id mod 256: 1024 lands before 1015).
++func androidRoutes() []rtnetlink.RouteMessage {
++	return []rtnetlink.RouteMessage{
++		defaultVia(tableWlan, testWlan),
++		defaultVia(tableDummy, testDummy),
++		defaultVia(tableCell, testCell),
++		{Family: unix.AF_INET, DstLength: 32, Type: unix.RTN_UNICAST,
++			Attributes: rtnetlink.RouteAttributes{Table: 52, OutIface: testTS, Dst: net.IPv4(100, 64, 0, 6)}},
++	}
++}
++
++func uidRule(priority, table uint32, mark, mask uint32, start, end uint32) policyRule {
++	return policyRule{priority: priority, table: table, action: unix.FR_ACT_TO_TBL, hasMark: true, mark: mark, mask: mask,
++		iif: "lo", hasUID: true, uidStart: start, uidEnd: end, suppressPrefix: -1}
++}
++
++// androidRules mirrors `ip rule` on the device. defaultTable is the table of
++// the system default network (rule 29998).
++func androidRules(defaultTable uint32) []policyRule {
++	return []policyRule{
++		{priority: 0, table: unix.RT_TABLE_LOCAL, action: unix.FR_ACT_TO_TBL, suppressPrefix: -1},
++		{priority: 5210, table: unix.RT_TABLE_MAIN, action: unix.FR_ACT_TO_TBL, hasMark: true, mark: 0x80000, mask: 0xff0000, suppressPrefix: -1},
++		{priority: 5250, action: unix.FR_ACT_UNREACHABLE, hasMark: true, mark: 0x80000, mask: 0xff0000, suppressPrefix: -1},
++		{priority: 5270, table: 52, action: unix.FR_ACT_TO_TBL, suppressPrefix: -1},
++		{priority: 10000, table: tableLegacy, action: unix.FR_ACT_TO_TBL, hasMark: true, mark: 0xc0000, mask: 0xd0000, suppressPrefix: -1},
++		{priority: 11000, table: tableWlan, action: unix.FR_ACT_TO_TBL, iif: "lo", oif: "wlan0", hasUID: true, suppressPrefix: -1},
++		{priority: 17000, table: tableDummy, action: unix.FR_ACT_TO_TBL, iif: "lo", oif: "dummy0", suppressPrefix: -1},
++		{priority: 18000, table: tableLegacy, action: unix.FR_ACT_TO_TBL, hasMark: true, mask: 0x10000, suppressPrefix: -1},
++		{priority: 22040, table: tableWlan, action: unix.FR_ACT_TO_TBL, hasMark: true, mark: 0x79, mask: 0x1ffff, iif: "lo", hasUID: true, uidStart: 10488, uidEnd: 10488, suppressPrefix: -1},
++		// Android Auto (uid 10488) asked for the car's Wi-Fi.
++		uidRule(29040, tableWlan, 0, 0xffff, 10488, 10488),
++		uidRule(29998, defaultTable, 0, 0xffff, 0, 2147483647),
++		{priority: 32000, action: unix.FR_ACT_UNREACHABLE, suppressPrefix: -1},
++	}
++}
++
++func TestAndroidDefaultRouteFollowsDefaultNetwork(t *testing.T) {
++	for _, tt := range []struct {
++		name         string
++		defaultTable uint32
++		uid          uint32
++		want         string
++	}{
++		// Car Wi-Fi without internet is up and listed first, but cellular
++		// is Android's default network: root must use rmnet_data1.
++		{"cellular default with local-only wifi", tableCell, 0, "rmnet_data1"},
++		{"wifi default", tableWlan, 0, "wlan0"},
++		// The app that requested the car Wi-Fi gets it.
++		{"per-app network", tableCell, 10488, "wlan0"},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			got, err := androidDefaultRouteFrom(androidRules(tt.defaultTable), androidRoutes(), tt.uid, testInterfaces)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if got.InterfaceName != tt.want {
++				t.Errorf("default interface = %q, want %q", got.InterfaceName, tt.want)
++			}
++		})
++	}
++}
++
++func TestAndroidDefaultRouteUnresolved(t *testing.T) {
++	// No default network: the walk reaches "unreachable", so the caller
++	// falls back to the generic lookup rather than guessing.
++	rules := androidRules(tableCell)
++	rules = append(rules[:len(rules)-2], rules[len(rules)-1])
++	if _, err := androidDefaultRouteFrom(rules, androidRoutes(), 0, testInterfaces); !errors.Is(err, errAndroidPolicyUnresolved) {
++		t.Fatalf("error = %v, want %v", err, errAndroidPolicyUnresolved)
++	}
++}
++
++func TestAndroidDefaultRouteSkipsTailscaleAndSuppressedTables(t *testing.T) {
++	routes := append(androidRoutes(), defaultVia(52, testTS))
++	rules := []policyRule{
++		{priority: 5270, table: 52, action: unix.FR_ACT_TO_TBL, suppressPrefix: -1},
++		{priority: 9000, table: tableWlan, action: unix.FR_ACT_TO_TBL, suppressPrefix: 0},
++		uidRule(29998, tableCell, 0, 0xffff, 0, 2147483647),
++	}
++	got, err := androidDefaultRouteFrom(rules, routes, 0, testInterfaces)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got.InterfaceName != "rmnet_data1" {
++		t.Errorf("default interface = %q, want rmnet_data1 (exit-node default and suppressed table skipped)", got.InterfaceName)
++	}
++}
++
++func TestParsePolicyRule(t *testing.T) {
++	ae := netlink.NewAttributeEncoder()
++	ae.Uint32(unix.FRA_PRIORITY, 29998)
++	ae.Uint32(unix.FRA_TABLE, tableCell)
++	ae.Uint32(unix.FRA_FWMARK, 0)
++	ae.Uint32(unix.FRA_FWMASK, 0xffff)
++	ae.String(unix.FRA_IIFNAME, "lo")
++	uid := make([]byte, 8)
++	binary.NativeEndian.PutUint32(uid[0:4], 0)
++	binary.NativeEndian.PutUint32(uid[4:8], 2147483647)
++	ae.Bytes(unix.FRA_UID_RANGE, uid)
++	attrs, err := ae.Encode()
++	if err != nil {
++		t.Fatal(err)
++	}
++	hdr := []byte{unix.AF_INET, 0, 0, 0, unix.RT_TABLE_UNSPEC, 0, 0, unix.FR_ACT_TO_TBL, 0, 0, 0, 0}
++	got, err := parsePolicyRule(append(hdr, attrs...))
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := uidRule(29998, tableCell, 0, 0xffff, 0, 2147483647)
++	if got != want {
++		t.Errorf("rule = %+v, want %+v", got, want)
++	}
++	if !got.matchesLocal(0) || got.matchesLocal(2147483648) {
++		t.Error("uid range not applied")
++	}
++
++	// A mark without a mask matches the whole mark, as `ip rule` does.
++	ae = netlink.NewAttributeEncoder()
++	ae.Uint32(unix.FRA_FWMARK, 0x79)
++	attrs, _ = ae.Encode()
++	marked, err := parsePolicyRule(append(append([]byte{}, hdr...), attrs...))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if marked.mask != ^uint32(0) || marked.matchesLocal(0) {
++		t.Errorf("marked rule = %+v; must not match an unmarked socket", marked)
++	}
++
++	if _, err := parsePolicyRule(hdr[:8]); err == nil {
++		t.Error("short header accepted")
++	}
++}
+diff --git a/net/netmon/interfaces_linux.go b/net/netmon/interfaces_linux.go
+index a8b310f..7b53150 100644
+--- a/net/netmon/interfaces_linux.go
++++ b/net/netmon/interfaces_linux.go
+@@ -127,6 +127,13 @@ func likelyHomeRouterIPLinux() (ret netip.Addr, myIP netip.Addr, ok bool) {
+ }
+ 
+ func defaultRoute() (d DefaultRouteDetails, err error) {
++	if onAndroidRuntime() {
++		// The main table and the table dump order do not reflect Android's
++		// default network; follow its policy rules instead.
++		if d, err := androidDefaultRoute(); err == nil {
++			return d, nil
++		}
++	}
+ 	v, err := defaultRouteInterfaceProcNet()
+ 	if err == nil {
+ 		d.InterfaceName = v
+diff --git a/net/netmon/netmon_linux.go b/net/netmon/netmon_linux.go
+index b7d87f9..7d5b90a 100644
+--- a/net/netmon/netmon_linux.go
++++ b/net/netmon/netmon_linux.go
+@@ -225,28 +225,39 @@ func (c *nlConn) Receive() (message, error) {
+ 		}
+ 		return nrm, nil
+ 	case unix.RTM_NEWRULE:
++		if onAndroidRuntime() {
++			// Android switches its default network by rewriting policy
++			// rules, often without touching any route; re-read the state.
++			return unspecifiedMessage{}, nil
++		}
+ 		// Probably ourselves adding it.
+ 		return ignoreMessage{}, nil
+ 	case unix.RTM_DELRULE:
+ 		// For https://github.com/tailscale/tailscale/issues/1591 where
+ 		// systemd-networkd deletes our rules.
+-		var rmsg rtnetlink.RouteMessage
+-		err := rmsg.UnmarshalBinary(msg.Data)
++		// Rules carry FRA_* attributes, not route attributes: decoding them
++		// as a route message fails on FRA_UID_RANGE (Android's rules) and
++		// would report table 0 and priority 0.
++		rule, err := parsePolicyRule(msg.Data)
+ 		if err != nil {
+ 			c.logf("ip rule deleted; failed to parse netlink message: %v", err)
+ 		} else {
+-			c.logf("ip rule deleted: %+v", rmsg)
+-			// On `ip -4 rule del pref 5210 table main`, logs:
+-			// monitor: ip rule deleted: {Family:2 DstLength:0 SrcLength:0 Tos:0 Table:254 Protocol:0 Scope:0 Type:1 Flags:0 Attributes:{Dst:<nil> Src:<nil> Gateway:<nil> OutIface:0 Priority:5210 Table:254 Mark:4294967295 Expires:<nil> Metrics:<nil> Multipath:[]}}
++			c.logf("ip rule deleted: priority %d table %d", rule.priority, rule.table)
+ 		}
+ 		rd := RuleDeleted{
+-			Table:    rmsg.Table,
+-			Priority: rmsg.Attributes.Priority,
++			Table:    uint8(rule.table),
++			Priority: rule.priority,
++		}
++		if rule.table > 255 {
++			rd.Table = 0 // not one of Tailscale's tables
+ 		}
+ 		c.rulesDeleted.Publish(rd)
+ 		if debugNetlinkMessages() {
+ 			c.logf("%+v", rd)
+ 		}
++		if onAndroidRuntime() {
++			return unspecifiedMessage{}, nil
++		}
+ 		return ignoreMessage{}, nil
+ 	case unix.RTM_NEWLINK, unix.RTM_DELLINK:
+ 		// This is an unhandled message, but don't print an error.

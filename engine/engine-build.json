@@ -1,30 +1,31 @@
 {
   "binaries": {
-    "tailscale-arm": "ed9a4926bb67ff5f57043af84b77e30a5d7a31f6b119e6cc80c998317634c880",
-    "tailscale-arm64": "6454518aea5bdec2a26adebc3acc8fc84960183ed1ea9b3e4d6d1166961dda00",
-    "tailscaled-arm": "c0641791df586ea8d5fa9c58c4959efd6d9aa5b233b905a8ade56ea5c73f0584",
-    "tailscaled-arm64": "2a448da8278dfbb5fe0b4ead48b4a2564ecf2c19b830592ad153f3267be00458"
+    "tailscale-arm": "e2aebe9ff31ca879164539c3cff17c22d9094359ad842c34bb4345e7a33ccc1d",
+    "tailscale-arm64": "b9bb4b1ed16105ec60204ca6967f7538674fc62dd52159ac70857868ee2db541",
+    "tailscaled-arm": "31403e454f9d888c0d89ef5eb0a9b5e77083e9c191e50de85370f9bc31901d1e",
+    "tailscaled-arm64": "62f60e2cd0b4b5cb231e4bf5bb4e70c1ac624df2540ecc6633945c20b7182b76"
   },
   "build": {
     "CGO_ENABLED": "0",
     "GOARM": "7",
     "GOOS": "linux",
     "buildvcs": false,
-    "ldflags": "-s -w -buildid= -X tailscale.com/version.shortStamp=1.104.7 -X tailscale.com/version.longStamp=1.104.7-tm-android-compat-2-ec3c6bcdb67d -X tailscale.com/version.gitCommitStamp=cbc74fe48ef1b1649f69a4d9a602319427e25102",
+    "ldflags": "-s -w -buildid= -X tailscale.com/version.shortStamp=1.106.4 -X tailscale.com/version.longStamp=1.106.4-tm-android-compat-3-c67fbcff9a5d -X tailscale.com/version.gitCommitStamp=495fc46e0376ace00c2c941cafd9d43a7be01e73",
     "tags": "ts_omit_clientupdate",
     "trimpath": true
   },
-  "compatibility": "android-compat-2",
-  "longVersion": "1.104.7-tm-android-compat-2-ec3c6bcdb67d",
-  "patchSetSha256": "ec3c6bcdb67de7445892f0d47bbd009949460c4466bc82613da666c23132b260",
+  "compatibility": "android-compat-3",
+  "longVersion": "1.106.4-tm-android-compat-3-c67fbcff9a5d",
+  "patchSetSha256": "c67fbcff9a5d608097fd26b8ff3490fea8eb877360a79a0e9b42adad3890b570",
   "patches": {
     "0001-old-kernel-netlink.patch": "705e7602e9d18aa1fdfdc255b87806c8ac6fb8df22032b4ec7bf7eeb83303d19",
     "0002-android-dns.patch": "e7ca36f57891c63fe62a23c920a34619c38957e0a934c32c00fda4bce4a8a9d5",
-    "0003-taildrop-incoming-progress.patch": "5537917dca8d62c97f3b014e131481db30c30b2be22a1d127322cc2b526678b7"
+    "0003-taildrop-incoming-progress.patch": "40ed5350ee1d0dd09cd09478d70d734b92dfc0c6f3fd724ab4520538cbd7df0d",
+    "0004-android-default-network.patch": "20e6ade8c779ff4bce229f3c6cab1c0696b1139eba3d9e2565e11a21d75218ad"
   },
-  "sourceSha256": "fa1c922b33d0f6db6b073800d7a62fa84081323d247b21547c63a98ed7ecac14",
-  "sourceUrl": "https://github.com/tailscale/tailscale/archive/refs/tags/v1.104.7.tar.gz",
+  "sourceSha256": "6bfa4ff98d97323bce5d6628b02263f6aa01ca9e956bcea1483ac8f68165a66b",
+  "sourceUrl": "https://github.com/tailscale/tailscale/archive/refs/tags/v1.106.4.tar.gz",
   "toolchain": "go1.27.4",
-  "upstreamCommit": "cbc74fe48ef1b1649f69a4d9a602319427e25102",
-  "upstreamVersion": "1.104.7"
+  "upstreamCommit": "495fc46e0376ace00c2c941cafd9d43a7be01e73",
+  "upstreamVersion": "1.106.4"
 }
