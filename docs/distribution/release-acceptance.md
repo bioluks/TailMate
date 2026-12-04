@@ -377,3 +377,53 @@ via DERP):
 
 Limits: Magisk and APatch not tested. ARMv7 ZIP verified offline only. The
 companion tested on devices was debug-signed; the release APK is signed in CI.
+
+## v4.2.0_tailscale1.106.4 — Tailscale 1.106.4, Android default network, DNS fallback
+
+Published on 2026-12-04 (tag CI run 47400392682 passed: engine built from
+source against the lock, packages verified and reproducible, release APK
+signed with the TailMate key `3e3238fa…9cd089`). GitHub and Forgejo carry
+byte-identical assets, matching the hashes below.
+
+Version code `40200000`. Engine upstream v1.106.4 (`495fc46e`), go1.27.4,
+compatibility `android-compat-3` (patch 0004: Android default interface from the
+IPv4 policy rules), rebuilt twice in `golang:1.27.4-trixie` with identical bytes
+(`1.106.4-tm-android-compat-3-c67fbcff9a5d`). The packages were rebuilt from
+`git archive HEAD` in the pinned container and are byte-identical:
+
+| Candidate | SHA-256 |
+| --- | --- |
+| `TailMate-v4.2.0_tailscale1.106.4.zip` | `dbe51f3b90238e53d6b216b53ea36b147e73a0e0fa8e24f23dce9bae97e93be7` |
+| `TailMate-arm-v4.2.0_tailscale1.106.4.zip` | `1be530af756595ac096d8c1ea9842330e0f7fbab6d435241d0503c7738d012a2` |
+| `TailMate-arm64-v4.2.0_tailscale1.106.4.zip` | `2097519f0660d01d1f35027c35aa6f99c18090562058ecbc01a74b791058905f` |
+
+All three pass `verify-package.py`. Engine Go tests (netmon, dnscache,
+androiddns, dns, cmd/tailscale, taildrop), Linux suite (243 tests, 3 skipped),
+WebUI typecheck, vitest (141) and Playwright (36) pass.
+
+Root cause (OnePlus logs, 2026-12-04): Android Auto joined the car's local-only
+Wi-Fi while cellular stayed Android's default network. The engine took the first
+default route of a table dump (table 1024 `wlan0` before 1015 `rmnet_data1`,
+hash order) and bound every socket to it; the phone's last query reached the
+tailnet resolver at 07:48:38 and nothing more until the switch was toggled at
+08:40, while the redirect kept sending all app DNS into the dead tunnel.
+
+- Patch 0004 selection, read-only probes: OnePlus 9 Pro `7a3c3b6d` and Poco F1
+  `60b09a5f` both resolve `wlan0` (the active default network). On the Poco an
+  injected unreferenced default route via `rmnet_data1` in table 1024 made the
+  upstream lookup return `rmnet_data1`; the patched lookup kept `wlan0`. The
+  route was removed afterwards.
+- Poco F1: 4.1.0 → 4.2.0 universal ZIP over a no-reboot `ksud` install with
+  system DNS enabled. Blocking `100.64.0.6` with an OUTPUT DROP lifted the
+  redirect after 31 s (two failed probes; `systemDns.fallback: true`, warning
+  logged) while names kept resolving; unblocking restored it 7 s later
+  ("Tailnet resolver answers again").
+- OnePlus 9 Pro (primary): 4.1.0 → 4.2.0 universal ZIP over a no-reboot install.
+  `tailscaled.state` unchanged (`273e8187…`), `100.64.0.2`, Tailscale 1.106.4,
+  `systemDns` applied with `dnsOutage: fallback`, diagnostics only
+  `dns-accepted`/`system-dns-active`; random names, `maps.googleapis.com` and
+  `phone.lan` resolve; `100.64.0.6` answers directly over `192.168.1.53`.
+
+Limits: the car scenario itself (Android Auto Wi-Fi) is not yet reproduced on a
+device; the user tests it on 2026-12-05. Magisk and APatch not tested. ARMv7 ZIP
+verified offline only. Companion tested only as a debug build.
