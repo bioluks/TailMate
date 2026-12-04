@@ -1,0 +1,2 @@
+Tailscale 1.106.4. Fixed apps losing DNS after joining a Wi-Fi without internet (for example Android Auto) with "Use Tailscale DNS for all apps" on (needs module 4.2.0).
+If the tailnet resolver stops answering, apps now fall back to Android's DNS until it answers again; a new Advanced switch keeps the strict behaviour.

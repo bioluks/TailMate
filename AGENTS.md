@@ -20,7 +20,7 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
 |---|---|
 | `module.prop`, `update.json`, `update-kernelsu.json` (bridge), `CHANGELOG.txt` | Version + public update feed |
 | `files/` | Build outputs (ignored): engines `tailscale*-{arm,arm64}`, `VERSION.txt`, `engine-build.json`, `manifest.sha256`. Committed: hev tunnel binaries (pinned upstream assets) |
-| `engine/` | `patches/` (three patches over pristine upstream: `0001-old-kernel-netlink`, `0002-android-dns`, `0003-taildrop-incoming-progress`), `engine-build.json` (lock), `hev-socks5-tunnel.sha256` |
+| `engine/` | `patches/` (four patches over pristine upstream: `0001-old-kernel-netlink`, `0002-android-dns`, `0003-taildrop-incoming-progress`, `0004-android-default-network`), `engine-build.json` (lock), `hev-socks5-tunnel.sha256` |
 | `scripts/` | Installer/runtime control: `build_engine.py`, `build_release.py`, `runtime-control.sh`, `verify-package.py` |
 | `tailscale/scripts/` | Runtime: `tailscale-service` (commands/status), `tailscale-daemon`, `tailscale-supervisor`, `system-dns.sh` (opt-in DNS takeover), `common.sh`, `json.awk` |
 | `webroot-src/` + `webroot/` | Module WebUI (TypeScript/vitest/Playwright); `webroot/assets/app.js` is **committed build output** |
@@ -31,7 +31,7 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
 ## Hard invariants
 
 ### Versioning
-- `versionCode` is a **single monotonic integer** (current `40100000`). Managers
+- `versionCode` is a **single monotonic integer** (current `40200000`). Managers
   order updates by it; `tm_activate` rejects an equal-or-lower code with
   different bundle bytes. Every build iteration on a device consumes a code.
 - `version=` embeds the engine: `X.Y.Z_tailscaleA.B.C`. `+` is rejected by
@@ -106,6 +106,13 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
   daemon start (retry ~3s) and from supervisor maintenance, remove on stop.
   The applied scope signature (`dnsScope dnsVpn workUserIds`) lives in
   `$TS_DIR/system-dns-scope`; never add fields to the flag file.
+- The redirect fails closed: a silent resolver breaks every app's DNS while
+  other traffic flows. The supervisor's resolver watch (~15 s, public-name probe
+  to the flag-file target, which the chain exempts) lifts the rules after two
+  consecutive failures (`$RUN_DIR/system-dns-fallback`, diagnostic
+  `system-dns-fallback`) and re-applies once it answers; `system_dns_apply`
+  returns 3 for a failed probe so sync falls back instead of re-installing.
+  `dnsOutage=block` disables this.
 - Advanced settings live in `$CONFIG_DIR/advanced.conf` (`set-advanced`), never
   in `module.conf` (older runtimes reject unknown keys on rollback). Profile
   scope matches `-m owner --uid-owner N*100000-N*100000+99999` (netd resolves
@@ -124,6 +131,12 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
   progress writer (IPN bus `IncomingFiles` ~1/s) and abort when the `.partial`
   disappears. Incoming transfers run in tailscaled's netstack: `ss -K` and
   iptables cannot stop them; `taildrop-cancel` deletes the partial instead.
+- Default interface on Android: patch 0004 walks IPv4 policy rules (netd's
+  `fwmark 0x0/0xffff uidrange` rule names the default network's table) instead
+  of taking the first default route of a table dump. The dump is in hash order
+  (`table mod 256`), so wlan0 (1024) beats rmnet (1015) even when Wi-Fi has no
+  internet — Android Auto's car Wi-Fi took the whole tailnet down that way.
+  Rule add/delete re-polls the state on Android only.
 
 ## Commands
 

@@ -1,3 +1,19 @@
+v4.2.0 (bioluks) - Tailscale 1.106.4, DNS that survives resolver outages
+
+- Engine: Tailscale 1.106.4 (compatibility android-compat-3).
+- Fixed: with "Use Tailscale DNS for all apps" on, every app could lose DNS
+  after joining a Wi-Fi without internet, such as a car's Wi-Fi for Android Auto.
+  The engine bound Tailscale's connections to that Wi-Fi while Android kept
+  using mobile data, so the tailnet and its resolver went offline while other
+  traffic still worked. An engine patch now follows the network Android
+  actually uses, and re-checks it whenever Android switches networks.
+- System-wide DNS no longer fails closed: if the tailnet resolver stops
+  answering, apps fall back to Android's DNS within about 30 seconds, and the
+  redirect returns automatically once it answers again. The status explains the
+  fallback. Advanced → "Keep redirecting DNS when the tailnet resolver is down"
+  restores the old strict behaviour.
+- Version code 40200000.
+
 v4.1.0 (bioluks) - Incoming transfer control, DNS scopes, faster WebUI
 
 - Incoming Taildrop files show a progress notification (name, size, percent,

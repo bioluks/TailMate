@@ -16,7 +16,7 @@ def engine_version() -> str:
 
 class MetadataTests(unittest.TestCase):
     def test_bundled_tailscale_has_standalone_android_support(self):
-        self.assertEqual('v1.104.7', engine_version())
+        self.assertEqual('v1.106.4', engine_version())
 
     def test_engine_lock_matches_build_recipe(self):
         lock = json.loads((ROOT / 'engine/engine-build.json').read_text())

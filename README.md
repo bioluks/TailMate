@@ -61,7 +61,7 @@ than its documented userspace/proxy-based, terminal-led setup.
 
 Based on those projects, with upstream credits and licensing retained. Maintained
 here by bioluks; not an official Tailscale, KernelSU, Magisk or APatch product.
-The bundled engine is built from Tailscale 1.104.7 with small, reproducible
+The bundled engine is built from Tailscale 1.106.4 with small, reproducible
 Android compatibility patches; it is not an unmodified official release binary.
 The legacy Magisk-Tailscaled v1 update channel is retired. TailMate was named
 KernelSU-Tailscaled (module ID `kernelsu-tailscaled`) until 3.6.0; see
@@ -121,8 +121,8 @@ IPv4 address and verifies that the installed hooks and WebUI match the update.
 **Apply staged runtime** switches only the runtime; routine ZIP installation
 does not need that extra step.
 
-Module versions embed the bundled engine: `4.0.1_tailscale1.104.7` bundles
-Tailscale 1.104.7 with `versionCode=40000100`.
+Module versions embed the bundled engine: `4.2.0_tailscale1.106.4` bundles
+Tailscale 1.106.4 with `versionCode=40200000`.
 
 ## Coming From KernelSU-Tailscaled
 
@@ -380,6 +380,16 @@ your tailnet resolver. A tailnet resolver such as `100.64.0.6` is a private
 address, so a VPN app must let you set a custom DNS server for that to work;
 redirecting anyway (`dnsVpn=redirect`) usually breaks lookups inside the VPN.
 These options can conflict with firewalls or scripts that change the same rules.
+
+**Resolver outages.** With the redirect on, every app depends on the tailnet
+resolver. If it stops answering (tailnet down, resolver host offline), lookups
+would fail while other traffic still works. By default (`dnsOutage=fallback`)
+the supervisor probes the resolver about every 15 seconds; after two failed
+probes in a row it lifts the redirect, so apps use Android's DNS, and reports
+`system-dns-fallback`. Once the resolver answers again the redirect is restored
+automatically. **Keep redirecting DNS when the tailnet resolver is down**
+(`dnsOutage=block`) keeps the redirect in place instead: no query leaves the
+tailnet, and DNS fails until the resolver is back.
 
 Fresh identities initialize a hostname from the Android device name, falling
 back to product/model, and begin with DNS/subnet acceptance and exit routing off.
