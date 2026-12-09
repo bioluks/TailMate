@@ -17,9 +17,9 @@ Binaries:
   https://github.com/bioluks/TailMate/releases/download/v%v/TailMate-companion-v%v.apk
 
 Builds:
-  - versionName: 4.0.1_tailscale1.104.7
-    versionCode: 40000100
-    commit: 0cf963ea7e5c5a8834df45b55e55f5621eaedf80
+  - versionName: 4.2.1_tailscale1.106.4
+    versionCode: 40200100
+    commit: f39b8e11421b0f68a822f0451003b621a1c99627
     sudo:
       - apt-get update
       - apt-get install -y openjdk-25-jdk-headless
@@ -37,5 +37,5 @@ AllowedAPKSigningKeys: 3e3238fa4a9ecbcfb5c4bb6b3e7166ad5af3b6e667b02b2015e3cc966
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+_tailscale[0-9.]+$
 UpdateCheckData: module.prop|versionCode=(\d+)|.|version=(\S+)
-CurrentVersion: 4.0.1_tailscale1.104.7
-CurrentVersionCode: 40000100
+CurrentVersion: 4.2.1_tailscale1.106.4
+CurrentVersionCode: 40200100
