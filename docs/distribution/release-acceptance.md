@@ -427,3 +427,52 @@ tailnet resolver at 07:48:38 and nothing more until the switch was toggled at
 Limits: the car scenario itself (Android Auto Wi-Fi) is not yet reproduced on a
 device; the user tests it on 2026-12-05. Magisk and APatch not tested. ARMv7 ZIP
 verified offline only. Companion tested only as a debug build.
+
+## v4.2.1_tailscale1.106.4 — companion shrunk with R8
+
+Published on 2026-12-09 (tag CI run 48397164420 passed; its browser step took
+7 min instead of the usual 30 s but succeeded). GitHub and Forgejo carry
+byte-identical assets matching the hashes below; the CI-signed APK
+(`3e3238fa…9cd089`) passes `apksigcopier compare` against the f-droid.org-style
+unsigned build.
+
+Version code `40200100`. Requested in the f-droid.org inclusion review
+(fdroiddata!59434: "Please enable R8"). `android/build.py` runs R8 from the
+pinned Build Tools 36.0.0 `d8.jar` with aapt2-generated keep rules and
+`-dontobfuscate`. Module payload unchanged apart from the version; engine lock
+unchanged (`1.106.4-tm-android-compat-3-c67fbcff9a5d`).
+
+| Candidate | SHA-256 |
+| --- | --- |
+| `TailMate-v4.2.1_tailscale1.106.4.zip` | `6b7beaf45db9afe86c203ee15e75b548971b88505118d34b401d10e00446da06` |
+| `TailMate-arm-v4.2.1_tailscale1.106.4.zip` | `66ebd6f2aead51e35830f03ccd2c8f79a0a77e1290c203edbe46ae88ab7832b3` |
+| `TailMate-arm64-v4.2.1_tailscale1.106.4.zip` | `823db9fe404b121bf8d0fc82aed1c743a0e9a3b64fc8b23099b1c52aeed7d305` |
+
+The packages were rebuilt from `git archive HEAD` in `golang:1.27.4-trixie` and
+are byte-identical; all three pass `verify-package.py`. Linux suite (243 tests,
+3 skipped) passes.
+
+Companion: APK 189 KB → 148 KB, `classes.dex` 129 KB → 90 KB. The unsigned APK
+is identical when built twice on macOS and once on Debian trixie amd64 with
+OpenJDK 25 and Build Tools 36.0.0 (the f-droid.org recipe's environment), and
+`apksigcopier compare` reproduces the signed APK from it. `dexdump` shows every
+manifest class kept (5 activities besides the share target, both services, the
+receiver).
+
+Devices, release-signed R8 companion over the installed one (same key, no data
+loss): Poco F1 `60b09a5f` and OnePlus 9 Pro `7a3c3b6d`.
+
+- Every activity launches with no crash-buffer entries; the main screen shows
+  live status over root; Refresh, Module settings → Advanced, and the full panel
+  (WebView) work.
+- Advanced → "Keep redirecting DNS when the tailnet resolver is down" toggled
+  on and off on the Poco: `advanced.conf` went `dnsOutage=block` → `fallback`.
+- Taildrop through the picker and share screen: 40 MB OnePlus → Poco and 30 MB
+  Poco → OnePlus completed with matching SHA-256, "Receiving …" progress and
+  "Taildrop file received" on the receiver, "Files sent to …" on the sender.
+- A 600 MB Poco → OnePlus transfer cancelled from the OnePlus notification's
+  Cancel: "Transfer cancelled" on the receiver, no file saved, "Transfer failed
+  (EPIPE)" on the sender.
+
+Limits: a shell `am start` share with a MediaStore URI fails with a permission
+error (shell cannot grant it); the real share paths above are unaffected.
