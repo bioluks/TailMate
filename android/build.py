@@ -94,10 +94,10 @@ def sdk_tools(sdk: Path, pinned: bool) -> tuple[Path, Path]:
         )
     tools = next((path for path in candidates
                   if all((path / tool).is_file()
-                         for tool in ("aapt2", "d8", "zipalign", "apksigner"))), None)
+                         for tool in ("aapt2", "lib/d8.jar", "zipalign", "apksigner"))), None)
     if tools is None:
         raise ValueError("Install Android SDK Build Tools "
-                         f"{REPRODUCIBLE_BUILD_TOOLS if pinned else ''} with aapt2, d8, zipalign, and apksigner")
+                         f"{REPRODUCIBLE_BUILD_TOOLS if pinned else ''} with aapt2, d8/R8, zipalign, and apksigner")
     return tools, android_jar
 
 
@@ -187,7 +187,7 @@ def unsigned_apk(resources: Path, dex: Path, output: Path) -> None:
             raise ValueError("Resource APK contains duplicate ZIP entries")
     dex_files = sorted(dex.glob("classes*.dex"))
     if not dex_files or dex_files[0].name != "classes.dex":
-        raise ValueError("d8 did not generate classes.dex")
+        raise ValueError("R8 did not generate classes.dex")
     for path in dex_files:
         if path.name in entries:
             raise ValueError("Resource APK unexpectedly contains DEX")
@@ -208,6 +208,7 @@ def build(args: argparse.Namespace) -> Path:
     pinned = not args.debug
     tools, android_jar = sdk_tools(args.sdk.expanduser().resolve(), pinned)
     javac = jdk_tool("javac", pinned)
+    java = jdk_tool("java", pinned)
     signer = (None if args.unsigned else
               signing_tools(args.sdk.expanduser().resolve()) if pinned else tools / "apksigner")
     build_dir = ROOT / "android/build"
@@ -225,8 +226,11 @@ def build(args: argparse.Namespace) -> Path:
         # https://developer.android.com/tools/aapt2#compile and #link
         run([tools / "aapt2", "compile", "--dir", "android/res", "-o", compiled])
         resources = work / "resources.apk"
+        # --proguard writes keep rules for every class the manifest and resource XML
+        # name (activities, services, the receiver, the share target).
+        aapt_rules = work / "aapt-rules.pro"
         run([tools / "aapt2", "link", "-o", resources, "--manifest", manifest_file,
-             "-I", android_jar, "--java", generated, "--version-code", code,
+             "-I", android_jar, "--java", generated, "--proguard", aapt_rules, "--version-code", code,
              "--version-name", version, "--replace-version",
              "--compile-sdk-version-code", str(TARGET_API), "--compile-sdk-version-name", "16",
              *sorted(compiled.glob("*.flat"))])
@@ -236,9 +240,12 @@ def build(args: argparse.Namespace) -> Path:
         run([javac, "--release", "8", "-encoding", "UTF-8", "-proc:none",
              "-g" if args.debug else "-g:none", "-classpath", android_jar, "-d", classes,
              *sources, *sorted(generated.rglob("*.java"))])
-        # https://developer.android.com/tools/d8#general-usage
-        run([tools / "d8", "--debug" if args.debug else "--release", "--min-api", str(MIN_API),
-             "--lib", android_jar, "--output", dex, *sorted(classes.rglob("*.class"))])
+        # R8 shrinks and optimizes while dexing; it ships in the same d8.jar.
+        # https://developer.android.com/build/shrink-code
+        run([java, "-cp", tools / "lib/d8.jar", "com.android.tools.r8.R8",
+             "--debug" if args.debug else "--release", "--min-api", str(MIN_API),
+             "--lib", android_jar, "--pg-conf", aapt_rules, "--pg-conf", ROOT / "android/proguard-rules.pro",
+             "--output", dex, *sorted(classes.rglob("*.class"))])
         unsigned = work / "unsigned.apk"
         unsigned_apk(resources, dex, unsigned)
         aligned = work / "aligned.apk"

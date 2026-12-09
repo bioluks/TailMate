@@ -48,7 +48,9 @@ class CompanionUnsignedBuildTests(unittest.TestCase):
             with zipfile.ZipFile(args[args.index('-o') + 1], 'w') as apk:
                 apk.writestr('AndroidManifest.xml', b'binary-manifest')
                 apk.writestr('resources.arsc', b'table')
-        elif name == 'd8':
+        elif name == 'java' and 'com.android.tools.r8.R8' in args:
+            # R8 must keep what the manifest names: aapt2's rules feed --pg-conf.
+            self.r8_rules = [args[i + 1] for i, arg in enumerate(args) if arg == '--pg-conf']
             (Path(args[args.index('--output') + 1]) / 'classes.dex').write_bytes(b'dex\n')
         elif name == 'zipalign' and args[0] == '-f':
             shutil.copyfile(args[-2], args[-1])
@@ -72,6 +74,8 @@ class CompanionUnsignedBuildTests(unittest.TestCase):
             self.assertEqual(['AndroidManifest.xml', 'classes.dex', 'resources.arsc'], apk.namelist())
         self.assertIn('debuggable="false"', self.manifest)
         self.assertNotIn('apksigner', self.calls)
+        self.assertTrue(self.r8_rules[0].endswith('aapt-rules.pro'), self.r8_rules)
+        self.assertEqual(str(self.root / 'android/proguard-rules.pro'), self.r8_rules[1])
 
     def test_unsigned_and_debug_are_mutually_exclusive(self):
         result = subprocess.run([sys.executable, str(ROOT / 'android/build.py'), '--debug', '--unsigned'],
