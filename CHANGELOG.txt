@@ -1,3 +1,10 @@
+v4.2.1 (bioluks) - Smaller companion app
+
+- The companion app is shrunk and optimized with R8 (about 148 KB instead of
+  189 KB); behaviour is unchanged. Class names are kept readable for crash
+  reports. The module itself is unchanged apart from its version.
+- Version code 40200100.
+
 v4.2.0 (bioluks) - Tailscale 1.106.4, DNS that survives resolver outages
 
 - Engine: Tailscale 1.106.4 (compatibility android-compat-3).

@@ -1,0 +1,1 @@
+Smaller app: the companion is now shrunk and optimized with R8 (about 148 KB instead of 189 KB). No behaviour changes.

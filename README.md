@@ -121,8 +121,8 @@ IPv4 address and verifies that the installed hooks and WebUI match the update.
 **Apply staged runtime** switches only the runtime; routine ZIP installation
 does not need that extra step.
 
-Module versions embed the bundled engine: `4.2.0_tailscale1.106.4` bundles
-Tailscale 1.106.4 with `versionCode=40200000`.
+Module versions embed the bundled engine: `4.2.1_tailscale1.106.4` bundles
+Tailscale 1.106.4 with `versionCode=40200100`.
 
 ## Coming From KernelSU-Tailscaled
 

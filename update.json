@@ -1,6 +1,6 @@
 {
-  "version": "v4.2.0_tailscale1.106.4",
-  "versionCode": 40200000,
-  "zipUrl": "https://github.com/bioluks/TailMate/releases/download/v4.2.0_tailscale1.106.4/TailMate-v4.2.0_tailscale1.106.4.zip",
+  "version": "v4.2.1_tailscale1.106.4",
+  "versionCode": 40200100,
+  "zipUrl": "https://github.com/bioluks/TailMate/releases/download/v4.2.1_tailscale1.106.4/TailMate-v4.2.1_tailscale1.106.4.zip",
   "changelog": "https://raw.githubusercontent.com/bioluks/TailMate/master/CHANGELOG.txt"
 }

@@ -31,7 +31,7 @@ Fork of WayneShao/ryukora work; repo `bioluks/TailMate`; default branch is
 ## Hard invariants
 
 ### Versioning
-- `versionCode` is a **single monotonic integer** (current `40200000`). Managers
+- `versionCode` is a **single monotonic integer** (current `40200100`). Managers
   order updates by it; `tm_activate` rejects an equal-or-lower code with
   different bundle bytes. Every build iteration on a device consumes a code.
 - `version=` embeds the engine: `X.Y.Z_tailscaleA.B.C`. `+` is rejected by
